@@ -341,7 +341,7 @@ MESSAGES: dict[str, dict[str, str]] = {
     "config.switch_window.label": {"zh-TW": "↳ 配額視窗"},
     "config.switch_window.either": {"zh-TW": "5h 或 1 week"},
     "config.switch_window.help": {
-        "zh-TW": "選擇 1week、5h 短視窗，或在任一視窗達到門檻時切換。"
+        "zh-TW": "選擇 1 week、5h 短視窗，或在任一視窗達到門檻時切換。"
     },
     "config.notify.label": {"zh-TW": "通知方式"},
     "config.notify.help": {

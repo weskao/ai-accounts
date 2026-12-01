@@ -243,7 +243,7 @@ the exit code never changes. Turn it off with
 | Command | Purpose |
 | --- | --- |
 | `ai-accounts` | Run one operation across every provider |
-| `ai-accounts config` | Configure automatic switching, including which quota windows can trigger it |
+| `ai-accounts config` | Configure automatic switching on the **1 week**, **5h**, or either quota window |
 | `ai-accounts --version` / `ai-accounts version` | Print the current ai-accounts version |
 | `<command> update` / `<command> --update` | Update ai-accounts to the latest release (same for every command below; no prompts) |
 | `ai-accounts migrate [status \| --dry-run]` | Migrate local data and repair hooks/timer (runs automatically after an upgrade) |
@@ -1053,7 +1053,8 @@ TTY the menu falls back to a numbered prompt. On/off settings read as **On**
 / **Off** there (green / dim, translated with the menu); `config get` and
 `config set` keep the scriptable `true` / `false` spelling.
 
-Under **Automatic switching → Quota window**, choose **5h or 1 week** (CLI:
+Under **Automatic switching → Quota window**, the default **1 week** is stored
+as `1week` for CLI use. Choose **5h or 1 week** (CLI:
 `ai-accounts config set switch_window either`) to switch when either available
 window reaches the configured used-quota threshold. The highest reported usage
 also determines which saved account can take over. Codex, Claude, Devin

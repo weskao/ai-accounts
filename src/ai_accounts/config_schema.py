@@ -303,6 +303,7 @@ FIELDS: tuple[Field, ...] = (
         label="↳ Quota window",
         help="Switch when the weekly window, the short window, or either one reaches the threshold.",
         choice_labels=lambda lang: {
+            "1week": "1 week",
             "either": i18n.t("config.switch_window.either", lang=lang, default="5h or 1 week"),
         },
         group="Automatic switching",

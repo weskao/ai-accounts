@@ -926,6 +926,25 @@ class EngineTriggerTests(_EngineMixin):
 
 
 class EngineCandidateTests(_EngineMixin):
+    def test_either_quota_window_ranks_candidates_by_their_highest_usage(self) -> None:
+        profiles = {
+            "work": (95, 95),
+            "low_short": (5, 70),
+            "low_weekly": (70, 5),
+            "balanced": (45, 45),
+        }
+        aw.save_config({"switch_window": "either"})
+        config = aw.load_config()
+
+        def probe(name: str) -> UsageWindow | None:
+            short, weekly = profiles[name]
+            return aw.pick_window(UsageWindow(short, None, 300), UsageWindow(weekly, None, 10080), config)
+
+        outcome = aw.run_autoswitch("codex", list(profiles), "work", probe, self.record_switch)
+
+        self.assertEqual(outcome.to_profile, "balanced")
+        self.assertEqual(self.switched, ["balanced"])
+
     def test_the_active_profile_is_never_its_own_switch_target(self) -> None:
         # Given: the active profile over quota, alongside one idle alternative
         probe = self.probe_from({"work": 95, "spare": 10})
@@ -1519,6 +1538,10 @@ class PickWindowTests(_ConfigMixin):
         # Then: None — the engine reports "unknown" rather than silently
         # deciding on a window the user did not choose.
         self.assertIsNone(aw.pick_window(self.HOURLY, None))
+
+    def test_either_keeps_a_zero_usage_window_when_the_other_is_missing(self) -> None:
+        unused = UsageWindow(percentage=0, reset_time=None, window_minutes=300)
+        self.assertIs(aw.pick_window(unused, None, {"switch_window": "either"}), unused)
 
     def test_a_caller_supplied_config_is_reused_not_re_read(self) -> None:
         # Given: a config the caller already loaded (one read per autoswitch run)
