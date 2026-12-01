@@ -243,6 +243,7 @@ the exit code never changes. Turn it off with
 | Command | Purpose |
 | --- | --- |
 | `ai-accounts` | Run one operation across every provider |
+| `ai-accounts config` | Configure automatic switching, including which quota windows can trigger it |
 | `ai-accounts --version` / `ai-accounts version` | Print the current ai-accounts version |
 | `<command> update` / `<command> --update` | Update ai-accounts to the latest release (same for every command below; no prompts) |
 | `ai-accounts migrate [status \| --dry-run]` | Migrate local data and repair hooks/timer (runs automatically after an upgrade) |
@@ -389,7 +390,7 @@ official `claude auth login` in each.
 | `grok-accounts` | `list` shows SuperGrok plan and weekly usage; auto-switches on the weekly window |
 | `vibe-accounts` | API-key profiles with no quota data; `refresh` is not needed for static keys; no auto-switch |
 | `copilot-accounts` | `list` shows the monthly AI-credit balance; `refresh` only checks the token is still valid; auto-switches on the monthly window |
-| `devin-accounts` | `list` shows daily and weekly quota; `refresh` only checks the API key is still accepted; auto-switches on the weekly window |
+| `devin-accounts` | `list` shows daily and weekly quota; `refresh` only checks the API key is still accepted; auto-switches on the weekly window by default |
 | `opencode-accounts` | Lists and switches opencode's own logins (it never copies tokens); `save`, `sync` and `refresh` are explanatory no-ops; auto-switches per integration — see [opencode logins](#opencode-logins) |
 
 Run `<tool> help` for the full command list of any tool.
@@ -1051,6 +1052,12 @@ each change is saved as you make it — there is no separate save step. When std
 TTY the menu falls back to a numbered prompt. On/off settings read as **On**
 / **Off** there (green / dim, translated with the menu); `config get` and
 `config set` keep the scriptable `true` / `false` spelling.
+
+Under **Automatic switching → Quota window**, choose **5h or 1 week** (CLI:
+`ai-accounts config set switch_window either`) to switch when either available
+window reaches the configured used-quota threshold. The highest reported usage
+also determines which saved account can take over. Codex, Claude, Devin
+(daily/weekly), and opencode's OpenAI and Anthropic integrations use this setting.
 
 `config export [file]` writes the current settings as JSON — to the given
 file (owner-only, mode `600`), or to standard output when no file is given so

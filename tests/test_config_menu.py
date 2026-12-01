@@ -730,6 +730,14 @@ class RunMenuTest(_ConfigFileMixin, unittest.TestCase):
         self.assertIs(self.stored()["enabled"], True)
         self.assertIn("Enable automatic switching", out)
 
+    def test_quota_window_menu_cycles_to_either_and_persists_it(self) -> None:
+        autoswitch.save_config({"language": "zh-TW", "layout": "wide", "switch_window": "5h"})
+        downs = [KeyEvent(Key.DOWN)] * index_of("switch_window")
+        rc, out, err = self.run_menu(keys(*downs, KeyEvent(Key.RIGHT), char("q")))
+        self.assertEqual((rc, err), (0, ""))
+        self.assertEqual(self.stored()["switch_window"], "either")
+        self.assertRegex(_ANSI_RE.sub("", out), r"配額視窗 +5h 或 1 week")
+
     def test_quitting_without_changing_anything_writes_nothing(self) -> None:
         rc, _, err = self.run_menu(keys(KeyEvent(Key.DOWN), KeyEvent(Key.UP), char("q")))
         self.assertEqual(rc, 0)

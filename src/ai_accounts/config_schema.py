@@ -35,8 +35,8 @@ from ai_accounts import i18n
 
 NOTIFY_CHANNELS = ("desktop", "telegram", "none")
 
-# The quota windows every provider reports, longest first — the default leads.
-SWITCH_WINDOWS = ("1week", "5h")
+# Quota window choices, with the default first.
+SWITCH_WINDOWS = ("1week", "5h", "either")
 
 _TRUE = ("true", "1", "yes", "on")
 _FALSE = ("false", "0", "no", "off")
@@ -301,7 +301,10 @@ FIELDS: tuple[Field, ...] = (
         default="1week",
         choices=SWITCH_WINDOWS,
         label="↳ Quota window",
-        help="Which quota decides a switch: 1week, or 5h for the short window.",
+        help="Switch when the weekly window, the short window, or either one reaches the threshold.",
+        choice_labels=lambda lang: {
+            "either": i18n.t("config.switch_window.either", lang=lang, default="5h or 1 week"),
+        },
         group="Automatic switching",
     ),
     Field(

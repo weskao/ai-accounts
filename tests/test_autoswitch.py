@@ -895,6 +895,35 @@ class EngineTriggerTests(_EngineMixin):
         self.assertEqual(outcome.to_profile, "spare")
         self.assertEqual(self.switched, ["spare"])
 
+    def test_either_quota_window_can_trigger_a_switch(self) -> None:
+        cfg = {"switch_window": "either"}
+        profiles: dict[str, tuple[int | None, int | None]] = {
+            "short-exhausted": (90, 1),
+            "week-exhausted": (1, 90),
+            "spare": (20, 30),
+        }
+
+        def probe(name: str) -> UsageWindow | None:
+            short_pct, weekly_pct = profiles[name]
+            short_window = None if short_pct is None else UsageWindow(short_pct, None, 300)
+            weekly_window = None if weekly_pct is None else UsageWindow(weekly_pct, None, 10080)
+            return aw.pick_window(short_window, weekly_window, cfg)
+
+        for short, weekly, reason in (
+            (90, 20, "switched"),
+            (20, 90, "switched"),
+            (90, None, "switched"),
+            (None, 90, "switched"),
+            (89, 89, "below_threshold"),
+            (None, 89, "below_threshold"),
+            (None, None, "unknown"),
+        ):
+            with self.subTest(short=short, weekly=weekly):
+                profiles["work"] = (short, weekly)
+                outcome = aw.run_autoswitch("codex", list(profiles), "work", probe, self.record_switch)
+                self.assertEqual(outcome.reason, reason)
+                self.assertEqual(outcome.to_profile, "spare" if reason == "switched" else None)
+
 
 class EngineCandidateTests(_EngineMixin):
     def test_the_active_profile_is_never_its_own_switch_target(self) -> None:

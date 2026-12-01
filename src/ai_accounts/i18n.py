@@ -339,8 +339,9 @@ MESSAGES: dict[str, dict[str, str]] = {
         "zh-TW": "達到這個用量就開始切換。{value}% 代表作用中的帳號還剩 {remaining}% 配額。"
     },
     "config.switch_window.label": {"zh-TW": "↳ 配額視窗"},
+    "config.switch_window.either": {"zh-TW": "5h 或 1 week"},
     "config.switch_window.help": {
-        "zh-TW": "用哪個配額決定切換：1week，或 5h 短視窗。"
+        "zh-TW": "選擇 1week、5h 短視窗，或在任一視窗達到門檻時切換。"
     },
     "config.notify.label": {"zh-TW": "通知方式"},
     "config.notify.help": {
