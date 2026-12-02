@@ -1,3 +1,14 @@
+## [0.34.0] - 2026-12-02
+
+### 🚀 Features
+
+- **autoswitch:** Support either quota window
+- **codex:** Add business workspace support
+
+### 🐛 Bug Fixes
+
+- **copilot:** Show cached plan in switch picker
+- **config:** Clarify 1 week quota window labels
 ## [0.33.0] - 2026-11-19
 
 ### 🚀 Features
