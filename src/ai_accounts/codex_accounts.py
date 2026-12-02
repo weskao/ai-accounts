@@ -66,14 +66,16 @@ from ._utils import (
     resolve_account_dir,
 )
 
-# ChatGPT paid tiers, low → high (Free is left uncolored by the caller).
-_PLAN_TIERS = ("plus", "pro", "team")
+# ChatGPT display tiers, low → high (Free is left uncolored by the caller).
+_PLAN_TIERS = ("plus", "pro", "business")
+_PLAN_LABELS = {"team": "Business", "self_serve_business_prolite": "Business Premium"}
 
 # Saved-profile secrets kept in the OS credential store (profile_secrets). The
 # refresh token is listed FIRST: its fingerprint identifies the profile.
 _SECRET_FIELDS = ("tokens.refresh_token", "tokens.access_token", "tokens.id_token", "OPENAI_API_KEY")
 # Decoded non-secret claims (email, plan, expiry…) kept in the profile file.
 _CLAIMS_KEY = "_claims"
+_CLAIMS_REVISION = 2
 
 HELP = """codex-accounts — manage multiple Codex CLI login profiles
 
@@ -296,17 +298,21 @@ def _claims_from_auth(auth: dict) -> dict:
     )
     claims = _decode_jwt_payload(jwt) or {}
 
+    identity_claims = _decode_jwt_payload(tokens.get("id_token") or auth.get("id_token")) or {}
     exp = claims.get("exp")
     return {
-        "email": _find_deep(claims, ("email", "preferred_username", "upn")),
-        "name": _find_deep(claims, ("name", "given_name")),
-        # ChatGPT plan tier ("plus" / "pro" / "team" / …), namespaced under the
-        # https://api.openai.com/auth claim. No rate multiplier exists for
-        # Codex — the plan type itself is the whole tier signal.
-        "plan": _find_deep(claims, ("chatgpt_plan_type",)),
+        "email": _find_deep(claims, ("email", "preferred_username", "upn"))
+        or _find_deep(identity_claims, ("email", "preferred_username", "upn")),
+        "name": _find_deep(claims, ("name", "given_name"))
+        or _find_deep(identity_claims, ("name", "given_name")),
+        # Raw plan code from the https://api.openai.com/auth namespace.
+        "plan": _find_deep(claims, ("chatgpt_plan_type",))
+        or _find_deep(identity_claims, ("chatgpt_plan_type",)),
         "account_id": tokens.get("account_id")
         or auth.get("account_id")
-        or _find_deep(claims, ("account_id", "accountId", "sub")),
+        or _find_deep(claims, ("chatgpt_account_id", "account_id", "accountId"))
+        or _find_deep(identity_claims, ("chatgpt_account_id", "account_id", "accountId"))
+        or claims.get("sub"),
         "organization_id": tokens.get("organization_id")
         or auth.get("organization_id")
         or _find_deep(claims, ("organization_id", "org_id")),
@@ -328,6 +334,7 @@ def _stored_claims(auth: dict) -> dict:
     """The decoded, non-secret claims a profile file keeps next to its
     ``_secrets`` marker, so list/who/matching never need the store."""
     claims = _claims_from_auth(auth)
+    claims["_revision"] = _CLAIMS_REVISION
     claims.pop("expires_str", None)  # derived from expires_epoch on read
     return claims
 
@@ -351,9 +358,10 @@ def _load_profile(path: Path) -> dict | None:
     auth = profile_secrets.load(path, "codex", _SECRET_FIELDS)
     if auth is None:
         return None
-    if auth.pop(_CLAIMS_KEY, None) is None:
+    cached = auth.pop(_CLAIMS_KEY, None)
+    if not isinstance(cached, dict) or cached.get("_revision") != _CLAIMS_REVISION:
         meta = profile_secrets.load_metadata(path)
-        if meta is not None and profile_secrets.SECRETS_KEY in meta:
+        if meta is not None and profile_secrets.SECRETS_KEY in meta and meta.get(_CLAIMS_KEY) == cached:
             meta[_CLAIMS_KEY] = _stored_claims(auth)
             try:
                 atomic_write_json(path, meta)
@@ -399,18 +407,22 @@ def _activate_profile_auth(auth_path: Path, auth: dict) -> bool:
 def _read_claims(auth_path: Path) -> dict | None:
     """Non-secret account claims of a profile or auth file. None if missing/unreadable.
 
-    Metadata only: a profile whose tokens are in the store answers from its
-    claims block (the store is read once only for a file that lacks it)."""
+    Current cached claims need no credential-store access. Older caches are
+    rebuilt once from the saved login, and remain usable when the store is offline."""
     meta = profile_secrets.load_metadata(auth_path)
     if meta is None:
         return None
     stored = meta.get(_CLAIMS_KEY)
-    if isinstance(stored, dict):
+    if profile_secrets.SECRETS_KEY in meta and (
+        not isinstance(stored, dict) or stored.get("_revision") != _CLAIMS_REVISION
+    ):
+        auth = _load_profile(auth_path)
+        if auth is not None:
+            return _claims_from_auth(auth)
+    if isinstance(stored, dict) and profile_secrets.SECRETS_KEY in meta:
         return {**stored, "expires_str": _format_unix_time(stored.get("expires_epoch"))}
     if profile_secrets.SECRETS_KEY in meta:
-        meta = _load_profile(auth_path)
-        if meta is None:
-            return None
+        return None
     try:
         return _claims_from_auth(meta)
     except Exception:
@@ -471,32 +483,30 @@ def _active_profile(active_text: str | None = None) -> Path | None:
     active_token = _token_key_from_text(text)
     active_identity = _identity_key(_claims_from_text(text))
     marked = _marked_profile()
-    if marked is not None:
-        if active_token is not None and _token_key_from_path(marked) == active_token:
-            return marked
-        if active_identity is not None and _identity_key(_read_claims(marked)) == active_identity:
-            return marked
+    marked_identity = _identity_key(_read_claims(marked)) if marked else None
+    if (
+        marked is not None
+        and active_token is not None
+        and (active_identity is None or marked_identity in (None, active_identity))
+        and _token_key_from_path(marked) == active_token
+    ):
+        return marked
 
-    account_dir = _account_dir()
-    profiles = sorted(account_dir.glob("*.json")) if account_dir.is_dir() else []
-    token_matches = [
-        profile
-        for profile in profiles
-        if _token_key_from_path(profile) == active_token
-        and (
-            active_identity is None
-            or _identity_key(_read_claims(profile)) is None
-            or _identity_key(_read_claims(profile)) == active_identity
-        )
-    ]
-    if active_token is not None and len(token_matches) == 1:
+    token_matches = []
+    identity_matches = []
+    for profile in _account_dir().glob("*.json"):
+        identity = _identity_key(_read_claims(profile))
+        if active_identity is not None and identity == active_identity:
+            identity_matches.append(profile)
+        if active_identity is not None and identity not in (None, active_identity):
+            continue
+        if active_token is not None and _token_key_from_path(profile) == active_token:
+            token_matches.append(profile)
+    if len(token_matches) == 1:
         return token_matches[0]
-    identity_matches = [
-        profile
-        for profile in profiles
-        if active_identity is not None and _identity_key(_read_claims(profile)) == active_identity
-    ]
-    return identity_matches[0] if len(identity_matches) == 1 else None
+    if marked in identity_matches and not token_matches:
+        return marked
+    return identity_matches[0] if len(identity_matches) == 1 and not token_matches else None
 
 
 def _read_codex_auth_text() -> str | None:
@@ -575,7 +585,11 @@ def _copy_active_auth_to(dest: Path) -> None:
     if dest.is_file():
         dest_key = _identity_key(_read_claims(dest))
         text_key = _identity_key(_claims_from_text(text))
-        if dest_key is not None and text_key is not None and dest_key != text_key:
+        if dest_key is None or text_key is None:
+            token = _token_key_from_auth(auth)
+            if token is None or token != _token_key_from_path(dest):
+                return
+        elif dest_key != text_key:
             log_yellow(
                 f"⚠️  Not syncing active auth into {dest.name}: it belongs to a different account."
             )
@@ -593,11 +607,15 @@ def _identity_label(claims: dict | None) -> str:
     return email or name or "(unknown)"
 
 
-def _identity_key(claims: dict | None) -> str | None:
+def _identity_key(claims: dict | None) -> tuple[str, str] | None:
     """Key used to decide whether a saved profile matches the live auth file."""
     if not claims:
         return None
-    return claims.get("account_id") or claims.get("email")
+    account = claims.get("account_id")
+    email = claims.get("email")
+    if not isinstance(account, str) or not account or not isinstance(email, str) or not email:
+        return None
+    return account, email.casefold()
 
 
 def _expiry_status(claims: dict | None) -> tuple[str, str]:
@@ -699,7 +717,9 @@ def _is_revoked_error(error: str | None) -> bool:
     return (error or "").startswith("HTTP 4")
 
 
-def _refresh_file(path: Path, label: str, relogin_hint: str | None = None) -> tuple[dict | None, str | None]:
+def _refresh_file(
+    path: Path, label: str, relogin_hint: str | None = None, *, active_text: str | None = None
+) -> tuple[dict | None, str | None]:
     """Refresh the tokens stored in one auth-format file.
 
     Returns (response, None) on success. On failure returns (None, kind):
@@ -710,9 +730,9 @@ def _refresh_file(path: Path, label: str, relogin_hint: str | None = None) -> tu
     isn't a profile name, so `login-switch {label}` would be nonsensical there).
     """
     hint = relogin_hint or f"Re-login with: codex-accounts login-switch {label}"
-    is_profile = path.parent == _account_dir()
-    auth = _load_profile(path) if is_profile else None
-    refresh_token = _refresh_token_of(auth) if is_profile else _read_refresh_token(path)
+    is_profile = active_text is None
+    auth = _load_profile(path) if is_profile else _parse_auth(active_text)
+    refresh_token = _refresh_token_of(auth)
     if is_profile and auth is None and profile_secrets.SECRETS_KEY in (profile_secrets.load_metadata(path) or {}):
         # Tokens should be in the store but it did not answer (locked keychain,
         # no secret-tool session): retry later, not a dead refresh token.
@@ -733,7 +753,12 @@ def _refresh_file(path: Path, label: str, relogin_hint: str | None = None) -> tu
         log_yellow("   Token endpoint unreachable — retry later.")
         return None, "transient"
     if not is_profile:
-        _apply_refreshed_tokens(path, refreshed)
+        if _read_active_auth_text() != active_text:
+            log_yellow("⚠️  Codex changed its login during refresh; retry.")
+            return None, "transient"
+        if not _activate_profile_auth(path, _with_refreshed_tokens(auth, refreshed)):
+            log_red("❌ Could not update the active Codex keychain.")
+            return None, "transient"
         return refreshed, None
     aliases = _credential_aliases(path)
     _with_refreshed_tokens(auth, refreshed)
@@ -801,7 +826,7 @@ def _claims_lines(claims: dict | None) -> list[str]:
 
     lines = [f"{BOLD}Account{RESET}       : {_identity_label(claims)}"]
     if claims.get("plan"):
-        lines.append(f"{DIM}Plan{RESET}          : {claims['plan']}")
+        lines.append(f"{DIM}Plan{RESET}          : {_plan_cell(claims)}")
     if claims.get("account_id"):
         lines.append(f"{DIM}Account ID{RESET}    : {claims['account_id']}")
     if claims.get("organization_id"):
@@ -822,15 +847,15 @@ def _short_id(value: str | None) -> str:
 
 
 def _plan_cell(claims: dict | None) -> str:
-    """Colored PLAN column value: Free stays uncolored, paid tiers escalate
-    plus → pro → team."""
+    """Display the Codex plan name consistently in tables, pickers and panels."""
     plan = (claims or {}).get("plan")
     if not isinstance(plan, str) or not plan:
         return f"{DIM}—{RESET}"
-    text = usage_format.capitalize_first(plan) or plan
-    if plan.lower() == "free":
+    code = plan.lower()
+    text = _PLAN_LABELS.get(code) or usage_format.capitalize_first(plan) or plan
+    if code == "free":
         return text
-    return f"{plan_tier_color(plan, _PLAN_TIERS)}{text}{RESET}"
+    return f"{plan_tier_color(text, _PLAN_TIERS)}{text}{RESET}"
 
 
 def _usage_cell(window: usage_format.UsageWindow | None, window_kind: str) -> str:
@@ -857,10 +882,19 @@ _TABLE_COLUMNS = [
 ]
 
 
-def _print_accounts_table(rows: list[dict]) -> None:
+def _period_label(minutes: int | None) -> str:
+    if minutes is None:
+        return "period unknown"
+    for unit, size in (("w", 10080), ("d", 1440), ("h", 60)):
+        if minutes % size == 0:
+            return f"{minutes // size}{unit}"
+    return f"{minutes}m"
+
+
+def _print_accounts_table(rows: list[dict], columns=_TABLE_COLUMNS) -> None:
     accounts_table(
         rows,
-        _TABLE_COLUMNS,
+        columns,
         optional_columns=RESET_OPTIONAL_COLUMNS,
         align_keys=("usage_5h", "usage_1week"),
         numeric_keys=("resets",),
@@ -884,7 +918,7 @@ def cmd_who() -> int:
     return 0
 
 
-def _save_profile_auth(name: str, auth_text: str) -> int:
+def _save_profile_auth(name: str, auth_text: str, *, login_switch: bool = False) -> int:
     profile_file = _profile_file(name)
     if profile_file is None:
         return 1
@@ -893,22 +927,38 @@ def _save_profile_auth(name: str, auth_text: str) -> int:
         log_red(f"❌ Codex auth is not valid JSON: {_auth_file()}")
         return 1
 
-    for alias in _credential_aliases(profile_file):
-        _save_profile(alias, auth)
+    # A normal save may have read stale auth.json while Codex rotated the keychain.
+    # An explicit login-switch always selects the credential returned by login.
+    publish = True
+    if not login_switch:
+        keychain_text = _read_keychain_auth()
+        keychain_ts = _parse_last_refresh(keychain_text) if keychain_text else None
+        auth_ts = _parse_last_refresh(auth_text)
+        if keychain_ts is not None and (auth_ts is None or keychain_ts > auth_ts):
+            latest = json.loads(keychain_text)
+            if _identity_key(_claims_from_auth(latest)) != _identity_key(_claims_from_auth(auth)):
+                log_yellow("⚠️  The active Codex account changed during save; retry.")
+                return 1
+            auth = latest
+            publish = False
 
-    # Converge auth.json AND the keychain mirror to the same content:
-    # `codex login` writes auth.json without updating the keychain item, so
-    # without the mirror the next keychain-first read (ours or codex's own)
-    # would resurrect pre-login tokens. Never converge toward an older login:
-    # a missed keychain read falls back to a stale auth.json, and pushing its
-    # spent token over the keychain's would force a re-login.
-    keychain_text = _read_keychain_auth()
-    keychain_ts = _parse_last_refresh(keychain_text) if keychain_text else None
-    auth_ts = _parse_last_refresh(auth_text)
-    if keychain_ts is None or auth_ts is None or auth_ts >= keychain_ts:
-        _write_vendor_auth(_auth_file(), auth)
-        _mirror_active_auth_to_keychain(_auth_file())
-    _set_current_profile(profile_file)
+    identity = _identity_key(_claims_from_auth(auth))
+    aliases = [profile_file]
+    if identity is not None and identity == _identity_key(_read_claims(profile_file)):
+        aliases = _credential_aliases(profile_file)
+    try:
+        if publish and not _activate_profile_auth(_auth_file(), auth):
+            log_red("❌ Could not activate the Codex login in the keychain.")
+            return 1
+        for alias in aliases:
+            _save_profile(alias, auth)
+        _set_current_profile(profile_file)
+    except OSError as exc:
+        log_red(f"❌ Could not save Codex profile: {exc}")
+        return 1
+
+    if login_switch and not _restart_codex_daemon():
+        return 1
 
     success_panel(
         "Saved Codex profile",
@@ -927,7 +977,8 @@ def cmd_save(name: str | None = None) -> int:
         log_yellow("   Run: codex login")
         return 1
     if name is None:
-        email = (_claims_from_text(auth_text) or {}).get("email")
+        claims = _claims_from_text(auth_text) or {}
+        email = claims.get("email")
         if not isinstance(email, str) or not email:
             log_red(
                 "❌ Could not derive a name from the active account (no email found) "
@@ -935,6 +986,14 @@ def cmd_save(name: str | None = None) -> int:
             )
             return 1
         name = email_local_part(email)
+        profile = _profile_file(name)
+        if profile is None:
+            return 1
+        identity = _identity_key(claims)
+        if profile.exists() and (identity is None or _identity_key(_read_claims(profile)) != identity):
+            log_red(f"❌ Profile '{name}' already exists for a different or unknown identity.")
+            log_yellow("   Choose a separate profile with: codex-accounts save <name>")
+            return 1
     return _save_profile_auth(name, auth_text)
 
 
@@ -949,8 +1008,12 @@ def cmd_list(*, fetch_usage: bool = True, only_active: bool = False, json_output
         return 0
 
     active_text = _read_active_auth_text()
-    profile_claims = [(profile_path, _read_claims(profile_path)) for profile_path in profiles]
     active_profile = _active_profile(active_text)
+    active_claims = _claims_from_text(active_text) if active_text else None
+    profile_claims = [
+        (p, active_claims if p == active_profile and active_claims is not None else _read_claims(p))
+        for p in profiles
+    ]
     if only_active:
         if active_profile is None:
             if usage_format.json_empty_list(json_output):
@@ -972,14 +1035,7 @@ def cmd_list(*, fetch_usage: bool = True, only_active: bool = False, json_output
         # concurrently; the only write is a legacy profile's one-time migration
         # of its OWN file.
         profile_path, _claims = item
-        if (
-            profile_path == active_profile
-            and active_text is not None
-            and _token_key_from_path(_auth_file()) == _token_key_from_text(active_text)
-        ):
-            auth = _auth_file()
-        else:
-            auth = _load_profile(profile_path)
+        auth = _parse_auth(active_text) if profile_path == active_profile else _load_profile(profile_path)
         usage = usage_format.fetch_usage(auth)
         if usage.error and usage.error.startswith(("HTTP 401", "HTTP 403")):
             return empty_usage
@@ -1000,6 +1056,12 @@ def cmd_list(*, fetch_usage: bool = True, only_active: bool = False, json_output
     else:
         usages = [empty_usage] * len(profile_claims)
 
+    # The usage response reflects subscription changes made since token issuance.
+    profile_claims = [
+        (path, {**(claims or {}), "plan": usage.plan} if usage.plan else claims)
+        for (path, claims), usage in zip(profile_claims, usages)
+    ]
+
     if json_output:
         entries = [
             {
@@ -1013,7 +1075,7 @@ def cmd_list(*, fetch_usage: bool = True, only_active: bool = False, json_output
                 },
                 "no_quota_api": False,
                 "reset_vouchers": usage_format.reset_vouchers_json(usage.reset_vouchers),
-                # Raw claim, no ANSI (_plan_cell's colored form is for the
+                # Raw plan code, no ANSI (_plan_cell's colored form is for the
                 # table). Quota-reset detection compares it across ticks to
                 # tell a plan upgrade's rescaled percentage from a reset.
                 "plan": claims.get("plan") if claims else None,
@@ -1048,7 +1110,19 @@ def cmd_list(*, fetch_usage: bool = True, only_active: bool = False, json_output
         print(f"{BOLD}Current Codex account{RESET}")
     else:
         print(f"{BOLD}Saved Codex profiles{RESET}  {DIM}({len(rows)}){RESET}")
-    _print_accounts_table(rows)
+    period_headers = {}
+    for slot, key, minutes, title in (
+        ("hourly", "usage_5h", 300, "SHORT USED"),
+        ("weekly", "usage_1week", 10080, "LONG USED"),
+    ):
+        windows = [getattr(usage, slot) for usage in usages]
+        if any(w and w.window_minutes not in (None, minutes) for w in windows):
+            period_headers[key] = title
+            for row, window in zip(rows, windows):
+                if window:
+                    row[key] += f" ({_period_label(window.window_minutes)})"
+    columns = [(period_headers.get(key, title), key) for title, key in _TABLE_COLUMNS]
+    _print_accounts_table(rows, columns)
     return 0
 
 
@@ -1091,7 +1165,7 @@ def cmd_switch(name: str, *, restart_daemon: bool = True) -> int:
 
     auth_path = _auth_file()
     original_active = _read_active_auth_text()
-    if auth_path.is_file():
+    if original_active is not None:
         # Preserve the latest CLI-rotated outgoing token before restoring a
         # different profile. Never silently strand the previous account.
         outgoing_profile = _active_profile(original_active)
@@ -1373,14 +1447,15 @@ def _refresh_all_profiles() -> int:
 
 def _refresh_active_auth() -> int:
     auth_path = _auth_file()
-    if not auth_path.is_file():
+    active_text = _read_active_auth_text()
+    if active_text is None:
         log_red(f"❌ No Codex auth file found: {auth_path}")
         log_yellow("   Run: codex login")
         return 1
 
-    profile_path = _active_profile(_read_active_auth_text())
+    profile_path = _active_profile(active_text)
     refreshed, _kind = _refresh_file(
-        auth_path, "the active auth", relogin_hint="Re-login with: codex login"
+        auth_path, "the active auth", relogin_hint="Re-login with: codex login", active_text=active_text
     )
     if refreshed is None:
         return 1
@@ -1412,12 +1487,13 @@ def cmd_refresh(target: str | None) -> int:
 
 def cmd_sync() -> int:
     auth_path = _auth_file()
-    if not auth_path.is_file():
+    active_text = _read_active_auth_text()
+    if active_text is None:
         log_red(f"❌ No Codex auth file found: {auth_path}")
         log_yellow("   Run: codex login")
         return 1
 
-    profile_path = _active_profile(_read_active_auth_text())
+    profile_path = _active_profile(active_text)
     if profile_path is None:
         log_red("❌ No unambiguous current profile.")
         log_yellow("   Select it first with: codex-accounts switch <name>")
@@ -1491,13 +1567,14 @@ def cmd_login_switch(name: str) -> int:
         return 1
     if _profile_file(name) is None:
         return 1
-    outgoing_profile = _active_profile(_read_active_auth_text())
-    if outgoing_profile is not None:
-        _copy_active_auth_to(outgoing_profile)
     auth_text, returncode = _run_isolated_login()
     if auth_text is None:
         return returncode
-    return _save_profile_auth(name, auth_text)
+    # The current session can rotate its tokens while the browser login is open.
+    outgoing_profile = _active_profile(_read_active_auth_text())
+    if outgoing_profile is not None:
+        _copy_active_auth_to(outgoing_profile)
+    return _save_profile_auth(name, auth_text, login_switch=True)
 
 
 # ── entry point ───────────────────────────────────────────────────────────

@@ -9,7 +9,7 @@ import time
 import urllib.error
 import urllib.request
 from collections import Counter
-from collections.abc import Callable, Container, Sequence
+from collections.abc import Callable, Container, Hashable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -66,6 +66,7 @@ class UsageSnapshot:
     refreshed_at: int | None
     error: str | None
     reset_vouchers: ResetVouchers = ResetVouchers()
+    plan: str | None = None
 
 
 def align_usage_cells(rows: list[dict[str, str]], key: str) -> None:
@@ -150,14 +151,14 @@ def print_no_active_account(provider: str, command: str) -> None:
     )
 
 
-def state_cells(rows: Sequence[tuple[K, str | None]], active: Container[K]) -> list[str]:
+def state_cells(rows: Sequence[tuple[K, Hashable | None]], active: Container[K]) -> list[str]:
     """The STATE column of every `<tool>-accounts list`, one cell per ``(key, identity)`` row.
 
     ACTIVE for a key in *active*; SAME ACCT for a row whose identity (account id
     or email; None = unknown) another row shares — except the one kept plain per
     account: the active row, else the first.
     """
-    groups: dict[str, list[K]] = {}
+    groups: dict[Hashable, list[K]] = {}
     for key, identity in rows:
         if identity is not None:
             groups.setdefault(identity, []).append(key)
@@ -248,10 +249,12 @@ def _access_token(auth: JsonDict) -> str | None:
 def _account_id(auth: JsonDict, access_token: str) -> str | None:
     tokens = _dict_field(auth, "tokens") or {}
     claims = _decode_jwt_payload(access_token) or {}
+    keys = ("chatgpt_account_id", "account_id", "accountId")
     return (
         _str_field(tokens, "account_id")
         or _str_field(auth, "account_id")
-        or _find_str(claims, ("chatgpt_account_id", "account_id"))
+        or _find_str(claims, keys)
+        or _find_str(_decode_jwt_payload(_str_field(tokens, "id_token") or _str_field(auth, "id_token")), keys)
     )
 
 
@@ -321,7 +324,9 @@ def format_unix_time_compact(value: int | None) -> str:
 def format_reset_remaining(value: int | None, *, include_days: bool) -> str:
     """Time remaining until `value` (unix timestamp) resets, e.g. "5h 3m" or
     "1d 3h 5m". Every unit down to minutes is always shown, even when zero."""
-    remaining = max(0, int(value - time.time())) if value is not None else 0
+    if value is None:
+        return "—"
+    remaining = max(0, int(value - time.time()))
     minutes_total = remaining // 60
     if include_days:
         days, rest = divmod(minutes_total, 1_440)
@@ -506,12 +511,19 @@ def _snapshot(payload: JsonDict) -> UsageSnapshot:
 
     hourly: UsageWindow | None = None
     weekly: UsageWindow | None = None
-    for window, positional_slot in ((primary, "hourly"), (secondary, "weekly")):
-        slot = _classify_window(window, positional_slot=positional_slot)
-        if slot == "hourly":
-            hourly = window
-        elif slot == "weekly":
-            weekly = window
+    primary_slot = _classify_window(primary, positional_slot="hourly")
+    secondary_slot = _classify_window(secondary, positional_slot="weekly")
+    if primary and secondary and primary_slot == secondary_slot:
+        # Two long windows (e.g. weekly + monthly) still occupy distinct slots.
+        hourly, weekly = primary, secondary
+        if primary.window_minutes and secondary.window_minutes and primary.window_minutes > secondary.window_minutes:
+            hourly, weekly = secondary, primary
+    else:
+        for window, slot in ((primary, primary_slot), (secondary, secondary_slot)):
+            if slot == "hourly":
+                hourly = window
+            elif slot == "weekly":
+                weekly = window
 
     credits = _dict_field(payload, "rate_limit_reset_credits")
     count = _number_field(credits, "available_count") if credits else None
@@ -521,6 +533,7 @@ def _snapshot(payload: JsonDict) -> UsageSnapshot:
         refreshed_at=int(time.time()),
         error=None,
         reset_vouchers=ResetVouchers(count=None if count is None else max(0, count)),
+        plan=_str_field(payload, "plan_type"),
     )
 
 

@@ -247,7 +247,7 @@ the exit code never changes. Turn it off with
 | `ai-accounts --version` / `ai-accounts version` | Print the current ai-accounts version |
 | `<command> update` / `<command> --update` | Update ai-accounts to the latest release (same for every command below; no prompts) |
 | `ai-accounts migrate [status \| --dry-run]` | Migrate local data and repair hooks/timer (runs automatically after an upgrade) |
-| `codex-accounts` | Manage Codex CLI profiles and ChatGPT OAuth usage |
+| `codex-accounts` | Manage Codex CLI profiles and show ChatGPT plans and OAuth usage |
 | `claude-accounts` | Manage Claude Code profiles and quota usage |
 | `agy-accounts` | Manage Antigravity profiles and quota usage |
 | `grok-accounts` | Manage Grok Build OAuth profiles |
@@ -306,12 +306,26 @@ codex-accounts who                            # Show the current Codex account
 codex-accounts save <profile_name>            # Save the current login as a reusable profile
 codex-accounts list                           # List saved profiles and their usage
 codex-accounts list --json                    # Print saved profiles and usage as JSON
+codex-accounts usage                          # Show the active profile's plan and usage
 codex-accounts switch <profile_name>          # Switch to a saved profile
 codex-accounts refresh --all                  # Refresh tokens for every saved profile
-codex-accounts login-switch <profile_name>    # Log in again and save it as a profile
+codex-accounts login-switch <profile_name>    # Select a workspace during login and save it under this name
 codex-accounts remove <profile_name>          # Delete a saved profile
 codex-accounts help                           # Show available commands
 ```
+
+For one email with both a personal and a Business workspace, save each login
+under a distinct name, such as `personal` and `business`. Then use
+`codex-accounts switch personal` or `codex-accounts switch business`.
+If an automatically derived name belongs to another workspace, `save` asks
+for an explicit name. Members sharing a Business workspace ID keep separate logins.
+
+Codex tables, the switch picker, and account details use the plan names
+`Business` and `Business Premium` for the OAuth codes `team` and
+`self_serve_business_prolite`, respectively. JSON output contains the raw plan
+code for automation. When available, the usage response supplies the current plan.
+If the service returns a period other than five hours or one week, the corresponding
+column shows the duration beside each percentage. A dash means the value is unavailable.
 
 `codex-accounts switch` (including the picker) restarts an existing local shared
 Codex daemon after installing the selected credentials. This makes connected

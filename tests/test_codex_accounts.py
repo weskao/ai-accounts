@@ -19,6 +19,7 @@ import time
 import unittest
 import urllib.error
 from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -397,6 +398,22 @@ class SaveCommandTests(_CodexHomeMixin):
         saved = self.home / "accounts" / "user.json"
         self.assertTrue(saved.is_file())
 
+    def test_save_without_name_preserves_other_workspace_for_same_email(self):
+        personal = _auth_payload("personal-id", "user@example.com", plan="plus")
+        business = _auth_payload("business-id", "user@example.com", plan="team")
+        existing = self.write_profile("user", personal)
+        self.write_auth(business)
+        marker = self.mark_current("user")
+        with mock.patch.object(ca, "_read_keychain_auth", return_value=None):
+            rc, _, err = self.run_capture(ca.cmd_save)
+            self.assertEqual(rc, 1)
+            self.assertIn("codex-accounts save <name>", err)
+            self.assertEqual(marker.read_text(), "user")
+            self.assertEqual(self.saved(existing), personal)
+            self.assertEqual(self.run_quiet(ca.cmd_save, "business"), 0)
+        self.assertEqual(self.saved(existing), personal)
+        self.assertEqual(self.saved(existing.with_name("business.json")), business)
+
     def test_save_without_name_errors_when_no_email_found(self):
         # Given: active auth whose token carries no email/preferred_username/upn claim.
         token = _jwt({"account_id": "acct-u", "exp": int(time.time()) + 3600})
@@ -430,6 +447,38 @@ class SaveCommandTests(_CodexHomeMixin):
         self.assertEqual(rc, 0)
         saved = self.saved(self.home / "accounts" / "newacct.json")
         self.assertEqual(saved["tokens"]["refresh_token"], "rt-fresh")
+
+    def test_login_switch_to_business_preserves_personal_alias_and_reloads_daemon(self):
+        personal = _auth_payload("personal", "me@example.com", plan="plus",
+                                 last_refresh="2026-07-01T00:00:00Z")
+        business = _auth_payload("business", "me@example.com", plan="team", refresh_token="rt-biz")
+        self.write_auth(personal)
+        alias = self.write_profile("personal", personal)
+        self.write_profile("selected", personal)
+        self.mark_current("personal")
+        with mock.patch.object(ca, "ensure_tool", return_value=True), \
+                mock.patch.object(ca, "_read_keychain_auth", return_value=json.dumps(personal)), \
+                mock.patch.object(ca, "_run_isolated_login", return_value=(json.dumps(business), 0)), \
+                mock.patch.object(ca, "_restart_codex_daemon", return_value=True) as restart:
+            self.assertEqual(self.run_quiet(ca.cmd_login_switch, "selected"), 0)
+        self.assertEqual(self.saved(alias), personal)
+        self.assertEqual(json.loads((self.home / "auth.json").read_text()), business)
+        self.assertEqual(json.loads(self.keychain_writes[-1]), business)
+        restart.assert_called_once_with()
+
+    def test_login_switch_keychain_failure_preserves_target_and_active_login(self):
+        personal = _auth_payload("personal", "me@example.com", plan="free")
+        business = _auth_payload("business", "me@example.com", plan="team")
+        auth_file = self.write_auth(personal)
+        target = self.write_profile("selected", personal)
+        self.mark_current("selected")
+        with mock.patch.object(ca, "ensure_tool", return_value=True), \
+                mock.patch.object(ca, "_read_keychain_auth", return_value=json.dumps(personal)), \
+                mock.patch.object(ca, "_write_keychain_auth", return_value=False), \
+                mock.patch.object(ca, "_run_isolated_login", return_value=(json.dumps(business), 0)):
+            self.assertEqual(self.run_quiet(ca.cmd_login_switch, "selected"), 1)
+        self.assertEqual(self.saved(target), personal)
+        self.assertEqual(json.loads(auth_file.read_text()), personal)
 
     def test_login_switch_cancellation_is_quiet_and_preserves_profiles(self):
         current = self.write_profile(
@@ -786,6 +835,27 @@ class RefreshCommandTests(_CodexHomeMixin):
         # profile synced from the freshly refreshed auth.json
         self.assertEqual(self.saved(profile)["tokens"]["refresh_token"], "rt-new")
 
+    def test_refresh_uses_live_business_keychain_over_personal_file(self):
+        file = self.write_auth(_auth_payload("personal", "me@x.com", refresh_token="rt-personal"))
+        business = _auth_payload("business", "me@x.com", refresh_token="rt-live")
+        with mock.patch.object(ca, "_read_keychain_auth", return_value=json.dumps(business)), \
+                mock.patch.object(ca, "_oauth_refresh", return_value=({"refresh_token": "rt-new"}, None)) as oauth:
+            self.assertEqual(self.run_quiet(ca.cmd_refresh, None), 0)
+        oauth.assert_called_once_with("rt-live")
+        self.assertEqual(json.loads(file.read_text())["tokens"]["account_id"], "business")
+
+    def test_refresh_preserves_workspace_switched_during_oauth(self):
+        self.write_auth(_auth_payload("personal", "me@x.com"))
+        business = _auth_payload("business", "me@x.com", refresh_token="rt-business")
+
+        def switch_while_refreshing(_token):
+            self.write_auth(business)
+            return {"refresh_token": "rt-personal-new"}, None
+
+        with mock.patch.object(ca, "_oauth_refresh", side_effect=switch_while_refreshing):
+            self.assertEqual(self.run_quiet(ca.cmd_refresh, None), 1)
+        self.assertEqual(json.loads((self.home / "auth.json").read_text()), business)
+
     def test_refresh_no_arg_without_auth_errors(self):
         rc = self.run_quiet(ca.cmd_refresh, None)
         self.assertEqual(rc, 1)
@@ -890,6 +960,13 @@ class SyncCommandTests(_CodexHomeMixin):
         self.write_profile("work", _auth_payload("acct-w", "w@x.com"))
         rc = self.run_quiet(ca.cmd_sync)
         self.assertEqual(rc, 1)
+
+    def test_sync_keychain_only_login(self):
+        live = _auth_payload("business", "me@x.com", refresh_token="rt-live")
+        profile = self.write_profile("work", _auth_payload("business", "me@x.com"))
+        with mock.patch.object(ca, "_read_keychain_auth", return_value=json.dumps(live)):
+            self.assertEqual(self.run_quiet(ca.cmd_sync), 0)
+        self.assertEqual(self.saved(profile), live)
 
     def test_sync_without_auth_file_errors(self):
         rc = self.run_quiet(ca.cmd_sync)
@@ -1016,6 +1093,28 @@ class ProfileSecretStoreTests(_CodexHomeMixin):
         _rc, _out, err = self._list()
         self.assertEqual(profile.read_text(encoding="utf-8"), text)
         self.assertNotIn("Moved secrets", err)
+
+    def test_old_claims_cache_repairs_workspace_and_member_once(self):
+        profile, payload = self._legacy()
+        del payload["tokens"]["account_id"]
+        payload["tokens"]["access_token"] = _jwt({"sub": "member", "exp": int(time.time()) + 86400})
+        payload["tokens"]["id_token"] = _jwt({"email": "me@example.com", "name": "Member",
+                                              "https://api.openai.com/auth": {
+                                                  "chatgpt_account_id": "workspace",
+                                                  "chatgpt_plan_type": "team"}})
+        ca._save_profile(profile, payload)
+        meta = json.loads(profile.read_text())
+        meta["_claims"] = {"account_id": "member", "expires_epoch": None}
+        profile.write_text(json.dumps(meta), encoding="utf-8")
+        profile_secrets._cache.clear()
+        with mock.patch.object(profile_secrets, "load", return_value=None):
+            self.assertEqual(ca._read_claims(profile)["account_id"], "member")
+        self.write_auth(payload)
+        self.assertEqual(ca._active_profile(), profile)
+        with mock.patch.object(profile_secrets, "load", side_effect=AssertionError("store read")):
+            claims = ca._read_claims(profile)
+        self.assertEqual((claims["account_id"], claims["email"], claims["name"], claims["plan"]),
+                         ("workspace", "me@example.com", "Member", "team"))
 
     def test_metadata_only_commands_never_read_the_store(self):
         profile, payload = self._legacy()
@@ -1175,6 +1274,14 @@ class UsageRequestTests(_CodexHomeMixin):
             usage_format.format_usage_window(snapshot.weekly, "1week"),
             r"^\d+% · \d+d \d+h \d+m$",
         )
+
+    def test_snapshot_keeps_both_long_windows_in_duration_order(self):
+        snapshot = usage_format._snapshot({"rate_limit": {
+            "primary_window": {"used_percent": 87, "limit_window_seconds": 2592000},
+            "secondary_window": {"used_percent": 43, "limit_window_seconds": 604800},
+        }})
+        self.assertEqual((snapshot.hourly.percentage, snapshot.hourly.window_minutes), (43, 10080))
+        self.assertEqual((snapshot.weekly.percentage, snapshot.weekly.window_minutes), (87, 43200))
 
     def test_snapshot_classifies_hourly_primary_weekly_secondary_by_duration(self):
         # Assumed ordering (primary=hourly, secondary=weekly) still maps
@@ -1346,6 +1453,44 @@ class UsageRequestTests(_CodexHomeMixin):
         fetch_usage.assert_called_once()
         oauth_refresh.assert_not_called()
 
+    def test_usage_renders_live_workspace_periods_vouchers_and_time(self):
+        now = int(time.time())
+        live = _auth_payload("workspace", "me@example.com", plan="team", refresh_token="new")
+        live["tokens"].pop("account_id")
+        live["tokens"]["access_token"] = _jwt({"email": "me@example.com", "sub": "member"})
+        live["tokens"]["id_token"] = _jwt({"https://api.openai.com/auth": {"chatgpt_account_id": "workspace"}})
+        self.write_auth(_auth_payload("other", "me@example.com", refresh_token="old"))
+        self.write_profile("business", _auth_payload("workspace", "me@example.com"))
+        self.mark_current("business")
+
+        def request(url, token, account_id, **kwargs):
+            self.assertEqual(account_id, "workspace")
+            self.assertEqual(token, live["tokens"]["access_token"])
+            if url == usage_format.RESET_CREDITS_URL:
+                return {"credits": [{"status": "available", "expires_at":
+                         datetime.fromtimestamp(now + 172800, timezone.utc).isoformat()}]}
+            self.assertEqual(url, usage_format.USAGE_URL)
+            return {
+                "rate_limit": {
+                    "primary_window": {"used_percent": 11, "limit_window_seconds": 86400},
+                    "secondary_window": {"used_percent": 92, "limit_window_seconds": 2592000,
+                                         "reset_after_seconds": 21 * 86400 + 8 * 3600},
+                },
+                "rate_limit_reset_credits": {"available_count": 1},
+            }
+
+        with mock.patch.object(ca, "_read_keychain_auth", return_value=json.dumps(live)), \
+                mock.patch.object(usage_format, "_request_json", side_effect=request), \
+                mock.patch.object(usage_format.time, "time", return_value=now):
+            rc, out, _err = self.run_capture(lambda: ca.main(["usage"]))
+        self.assertEqual(rc, 0)
+        text = ca._ANSI_RE.sub("", out)
+        self.assertIn("SHORT USED", text)
+        self.assertIn("LONG USED", text)
+        cells = [cell.strip() for line in text.splitlines() if "business" in line for cell in line.split("│")]
+        self.assertEqual(cells[5:10], ["11% · — (1d)", "92% · 21d 8h 0m (30d)", "1", "2d 0h",
+                                       datetime.fromtimestamp(now).strftime("%H:%M")])
+
     def _voucher_usage(self, count):
         return usage_format.UsageSnapshot(
             hourly=usage_format.UsageWindow(percentage=12, reset_time=1_800_000_000, window_minutes=300),
@@ -1492,20 +1637,48 @@ class UsageRequestTests(_CodexHomeMixin):
         self.assertIn("12%", rows[0]["usage_5h"])
         self.assertIn("73%", rows[1]["usage_5h"])
 
+    def test_list_uses_active_claims_after_plan_and_token_rotation(self):
+        parked = _auth_payload("acct-a", "me@example.com", plan="free", expires_in=-500)
+        live = _auth_payload("acct-a", "me@example.com", plan="team", refresh_token="rt-live")
+        live["tokens"]["id_token"] = _jwt({"name": "Live Member"})
+        self.write_auth(live)
+        profile = self.write_profile("work", parked)
+        self.mark_current("work")
+        with mock.patch.object(ca, "_print_accounts_table") as render:
+            self.assertEqual(self.run_quiet(lambda: ca.cmd_list(fetch_usage=False)), 0)
+        row, = render.call_args.args[0]
+        self.assertEqual(row["account"], "Live Member <me@example.com>")
+        self.assertEqual(ca._ANSI_RE.sub("", row["plan"]), "Business")
+        self.assertEqual(row["account_id"], "acct-a")
+        self.assertNotIn("expired", row["expires"].lower())
+        self.assertIn("ACTIVE", row["status"])
+        self.assertEqual(self.saved(profile), parked)
+
+    def test_list_prefers_current_subscription_from_usage_response(self):
+        self.write_profile("changed", _auth_payload("org", "me@example.com", plan="plus"))
+        with mock.patch.object(usage_format, "_request_usage", return_value={"plan_type": "team"}):
+            rc, table, _ = self.run_capture(ca.cmd_list)
+            self.assertEqual(rc, 0)
+            self.assertIn("Business", table)
+            rc, result, _ = self.run_capture(lambda: ca.cmd_list(json_output=True))
+            self.assertEqual(rc, 0)
+            self.assertEqual(json.loads(result)[0]["plan"], "team")
+
     def test_list_shows_chatgpt_plan_type(self):
-        # chatgpt_plan_type from the namespaced JWT claim surfaces as a PLAN
-        # column ("plus"/"pro"/"team"); tokens without it show a placeholder.
         self.write_profile("payg", _auth_payload("acct-a", "a@x.com"))
-        self.write_profile("pro", _auth_payload("acct-b", "b@x.com", plan="pro"))
-        claims = ca._read_claims(self.home / "accounts" / "pro.json")
-        self.assertIsNotNone(claims)
-        self.assertEqual((claims or {}).get("plan"), "pro")
+        self.write_profile("member", _auth_payload("acct-b", "b@x.com", plan="team"))
+        self.write_profile(
+            "premium",
+            _auth_payload("acct-c", "c@x.com", plan="self_serve_business_prolite"),
+        )
 
         rc, out, _err = self.run_capture(lambda: ca.cmd_list(fetch_usage=False))
         self.assertEqual(rc, 0)
         text = ca._ANSI_RE.sub("", out)
         self.assertIn("PLAN", text)
-        self.assertIn("pro", text)
+        self.assertRegex(text, r"│ +member +│[^\n│]+│ +Business +│")
+        self.assertRegex(text, r"│ +premium +│[^\n│]+│ +Business Premium +│")
+        self.assertRegex(text, r"│ +payg +│[^\n│]+│ +— +│")
 
     def test_list_marks_active_and_fetches_each_profile_once(self):
         self.write_auth(_auth_payload("acct-a", "a@x.com", refresh_token="rt-stale"))
@@ -1540,25 +1713,21 @@ class UsageRequestTests(_CodexHomeMixin):
         self.assertEqual(self.saved(duplicate_profile), dupe_auth)
 
     def test_usage_shows_only_active_profile(self):
-        self.write_auth(_auth_payload("acct-a", "a@x.com", refresh_token="rt-a"))
-        self.write_profile("active", _auth_payload("acct-a", "a@x.com", refresh_token="rt-a"))
+        active = _auth_payload("acct-a", "a@x.com", refresh_token="rt-a", plan="team")
+        self.write_auth(active)
+        self.write_profile("active", active)
         self.write_profile("other", _auth_payload("acct-b", "b@x.com", refresh_token="rt-b"))
-        live_text = json.dumps(_auth_payload("acct-a", "a@x.com", refresh_token="rt-a"))
-        with mock.patch.object(ca, "_read_keychain_auth", return_value=live_text), \
-                mock.patch.object(
-                    usage_format,
-                    "fetch_usage",
-                    return_value=usage_format.UsageSnapshot(
-                        hourly=None, weekly=None, refreshed_at=None, error=None,
-                    ),
-                ) as fetch_usage:
-            rc, out, _err = self.run_capture(lambda: ca.cmd_list(only_active=True))
+        with mock.patch.object(
+            usage_format, "_request_usage", return_value={"plan_type": "self_serve_business_prolite"}
+        ) as request_usage:
+            rc, out, _err = self.run_capture(ca.main, ["usage"])
         self.assertEqual(rc, 0)
-        self.assertEqual(fetch_usage.call_count, 1)  # only the active account is queried
+        request_usage.assert_called_once_with(active["tokens"]["access_token"], "acct-a")
         text = ca._ANSI_RE.sub("", out)
         self.assertIn("Current Codex account", text)
         self.assertEqual(text.count("ACTIVE"), 1)
         self.assertNotIn("other", text)
+        self.assertRegex(text, r"│ +active +│[^\n│]+│ +Business Premium +│")
 
     def test_usage_reports_when_no_active_profile(self):
         self.write_profile("saved", _auth_payload("acct-a", "a@x.com", refresh_token="rt-a"))
@@ -1649,8 +1818,8 @@ class UsageRequestTests(_CodexHomeMixin):
     def test_list_json_round_trips_profile_and_usage(self):
         # The plan rides along because quota-reset detection needs it to tell
         # a plan upgrade's rescaled percentage from a real reset.
-        self.write_auth(_auth_payload("acct-w", "work@example.com", plan="pro"))
-        self.write_profile("work", _auth_payload("acct-w", "work@example.com", plan="pro"))
+        self.write_auth(_auth_payload("acct-w", "work@example.com", plan="team"))
+        self.write_profile("work", _auth_payload("acct-w", "work@example.com", plan="team"))
         usage = usage_format.UsageSnapshot(
             hourly=usage_format.UsageWindow(percentage=12, reset_time=1_800_000_000, window_minutes=300),
             weekly=usage_format.UsageWindow(percentage=34, reset_time=1_800_003_600, window_minutes=10_080),
@@ -1687,7 +1856,7 @@ class UsageRequestTests(_CodexHomeMixin):
                     },
                     "no_quota_api": False,
                     "reset_vouchers": {"count": None, "expires_soonest": None, "vouchers": []},
-                    "plan": "pro",
+                    "plan": "team",
                 }
             ],
         )
@@ -1718,7 +1887,7 @@ class InteractiveSwitchTests(_CodexHomeMixin):
         plain = ca._ANSI_RE.sub("", out)
         self.assertNotRegex(plain, r"(?m)^\s+PROFILE\s+ACCOUNT\s+PLAN$")
         self.assertRegex(plain, r"1\) personal\s+p@x.com\s+Pro")
-        self.assertRegex(plain, r"2\) work\s+w@x.com\s+Team")
+        self.assertRegex(plain, r"2\) work\s+w@x.com\s+Business")
         self.assertNotIn("expired", out)
         self.assertNotIn("broken", out)
         switch.assert_called_once_with("work")
@@ -1980,6 +2149,35 @@ class SwitchStalenessTests(_CodexHomeMixin):
             "rt-keychain-live",
         )
 
+    def test_workspace_id_alone_cannot_identify_a_rotated_login(self):
+        saved = _auth_payload("org", "", refresh_token="rt-member-a")
+        live = _auth_payload("org", "", refresh_token="rt-member-b")
+        profile = self.write_profile("business", saved)
+        self.mark_current("business")
+        self.write_auth(live)
+
+        self.assertIsNone(ca._active_profile())
+        ca._copy_active_auth_to(profile)
+        self.assertEqual(self.saved(profile), saved)
+
+    def test_switch_between_workspaces_preserves_each_business_member(self):
+        personal = _auth_payload("solo", "me@example.com", plan="plus", refresh_token="rt-p")
+        business = _auth_payload("org", "me@example.com", plan="team", refresh_token="rt-b")
+        colleague = _auth_payload("org", "other@example.com", plan="team", refresh_token="rt-c")
+        self.write_profile("personal", personal)
+        self.write_profile("business", business)
+        other = self.write_profile("colleague", colleague)
+        live = _auth_payload("org", "me@example.com", plan="team", refresh_token="rt-rotated")
+        self.write_auth(live)
+        self.mark_current("colleague")
+
+        with mock.patch.object(ca, "have", return_value=False):
+            for name, expected in (("personal", personal), ("business", live)):
+                self.assertEqual(self.run_quiet(ca.main, ["switch", name]), 0)
+                self.assertEqual(json.loads((self.home / "auth.json").read_text()), expected)
+                self.assertEqual(ca._active_profile().stem, name)
+        self.assertEqual(self.saved(other), colleague)
+
     def test_switch_keeps_same_account_profiles_separate(self):
         first = self.write_profile(
             "first", _auth_payload("acct-a", "a@x.com", refresh_token="rt-first-stale")
@@ -2199,6 +2397,16 @@ class KeychainMirrorTests(_CodexHomeMixin):
 
 
 class MainDispatchTests(_CodexHomeMixin):
+    def test_who_and_current_show_business_premium_label(self):
+        self.write_auth(_auth_payload("acct-a", "a@x.com", plan="self_serve_business_prolite"))
+
+        with mock.patch.object(ca, "have", return_value=False):
+            for command in ("who", "current"):
+                with self.subTest(command=command):
+                    rc, out, _err = self.run_capture(ca.main, [command])
+                    self.assertEqual(rc, 0)
+                    self.assertRegex(ca._ANSI_RE.sub("", out), r"Plan +: Business Premium(?: +│|\n)")
+
     def test_main_routes_refresh_and_sync(self):
         with mock.patch.object(ca, "cmd_refresh", return_value=0) as refresh, \
                 mock.patch.object(ca, "cmd_sync", return_value=0) as sync:
