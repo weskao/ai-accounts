@@ -1090,11 +1090,11 @@ def cmd_login_switch(name: str) -> int:
     return cmd_save(name) if result.returncode == 0 else result.returncode
 
 
-def _autoswitch_probe(name: str) -> UsageWindow | None:
-    """One saved profile's weekly SuperGrok window, read with its OWN token —
-    never the live auth.json, so probing a spare cannot change the active account."""
-    path = _profile_file(name)
-    payload = _load_profile(path) if path is not None else None
+def _autoswitch_probe(name: str, payload: JsonDict | None = None) -> UsageWindow | None:
+    """Read the weekly window with the current login or the spare's own token."""
+    if payload is None:
+        path = _profile_file(name)
+        payload = _load_profile(path) if path is not None else None
     usage = grok_usage.fetch_usage(_access_token(payload))
     return None if usage.error else usage.weekly
 
@@ -1116,12 +1116,14 @@ def _autoswitch_resume() -> bool:
 
 def cmd_autoswitch() -> int:
     profiles = sorted(_account_dir().glob("*.json")) if _account_dir().is_dir() else []
-    active = _active_profile()
+    live = _read_json(_auth_file())
+    active_profile = _active_profile(live) if live is not None else None
+    active = active_profile.stem if active_profile is not None else None
     outcome = autoswitch.run_autoswitch(
         "grok",
         [path.stem for path in profiles],
-        active.stem if active is not None else None,
-        _autoswitch_probe,
+        active,
+        lambda name: _autoswitch_probe(name, live if name == active else None),
         _autoswitch_switch,
         # SAFETY: no terminal, no restart — an unattended timer poll spawns nothing.
         autoswitch.build_restart("grok", _autoswitch_resume, interactive=sys.stdout.isatty()),

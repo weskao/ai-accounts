@@ -522,6 +522,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     elif cmd == "run":
         from . import migrations
 
+        u.extend_background_path()
         os.environ[migrations.BACKGROUND_ENV] = "1"  # inherited by the provider children
         migrations.first_run(["run"])
         return run_once()

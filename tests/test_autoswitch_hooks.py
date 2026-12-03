@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -192,6 +193,25 @@ class HookConfigTests(unittest.TestCase):
 
 
 class HookRunnerTests(unittest.TestCase):
+    @unittest.skipIf(os.name == "nt", "POSIX hook PATH")
+    def test_agy_hook_finds_the_cli_with_a_minimal_path(self) -> None:
+        with tempfile.TemporaryDirectory() as home:
+            executable = Path(home) / ".local" / "bin" / "agy"
+            executable.parent.mkdir(parents=True)
+            executable.touch(mode=0o700)
+
+            def run_provider(*_args, **_kwargs):
+                self.assertEqual(shutil.which("agy"), str(executable))
+                return subprocess.CompletedProcess([], 0)
+
+            with (
+                mock.patch.dict(os.environ, {"HOME": home, "PATH": "/usr/bin:/bin"}),
+                mock.patch.object(hooks.subprocess, "run", side_effect=run_provider) as run,
+                redirect_stdout(io.StringIO()),
+            ):
+                self.assertEqual(hooks.main(["run", "agy"]), 0)
+            run.assert_called_once()
+
     def test_runner_reuses_the_provider_autoswitch_command_and_returns_hook_json(self) -> None:
         result = subprocess.CompletedProcess([], 0, stdout="switched", stderr="")
         out = io.StringIO()

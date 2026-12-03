@@ -672,6 +672,15 @@ class DevinAutoswitchTests(unittest.TestCase):
         self.assertNotIn("below the switch threshold", out)
         self.assertEqual(self._live_key(), "token-a")  # moved off work onto personal
 
+    def test_autoswitch_uses_the_live_key_when_the_saved_key_is_unavailable(self) -> None:
+        self._setup({"token-a": (100, 100), "token-b": (0, 0)})
+        active = self.account_dir / "personal.json"
+        active.write_text(json.dumps({"key_id": da._key_id("token-a")}), encoding="utf-8")
+
+        self.assertEqual(self._run()[0], 0)
+
+        self.assertEqual(self._live_key(), "token-b")
+
     def test_stays_put_while_the_active_profile_has_quota(self) -> None:
         self._setup({"token-a": (10, 10), "token-b": (0, 0)})
         rc, out = self._run()

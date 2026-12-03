@@ -297,6 +297,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     from . import migrations
 
+    u.extend_background_path()
     os.environ[migrations.BACKGROUND_ENV] = "1"  # the child migrates data only, never repairs
     try:
         _ = subprocess.run(

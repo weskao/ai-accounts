@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -1005,6 +1006,30 @@ class MainRunInstallDispatchTests(
         # Then: run_once() fired and its return code is propagated
         run_once.assert_called_once_with()
         self.assertEqual(rc, 0)
+
+    @unittest.skipIf(os.name == "nt", "POSIX scheduler PATH")
+    def test_scheduler_finds_provider_clis_installed_under_home(self) -> None:
+        self.force_platform(macos=True)
+        aw.save_config({"enabled": True, "token_refresh": False})
+        binary_dir = self.home / ".local" / "bin"
+        binary_dir.mkdir(parents=True)
+        for name in ("agy", "opencode"):
+            executable = binary_dir / name
+            executable.touch(mode=0o700)
+
+        def check_provider(module):
+            if module == "ai_accounts.gemini_accounts":
+                self.assertEqual(shutil.which("agy"), str(binary_dir / "agy"))
+            if module == "ai_accounts.opencode_accounts":
+                self.assertEqual(shutil.which("opencode"), str(binary_dir / "opencode"))
+            return subprocess.CompletedProcess([], 0)
+
+        with (
+            mock.patch.dict(os.environ, {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}),
+            mock.patch.object(autoswitch_hooks, "providers", return_value=("agy",)),
+            mock.patch.object(at, "_run_provider", side_effect=check_provider),
+        ):
+            self.assertEqual(at.main(["run"]), 0)
 
     def test_main_install_invokes_install(self) -> None:
         # Given: the "install" subcommand

@@ -584,6 +584,16 @@ class GrokAutoswitchTests(unittest.TestCase):
         self.assertEqual(self._live_email(), "person@example.test")
         self.assertIn("below the switch threshold", out)
 
+    def test_autoswitch_uses_the_live_token_after_grok_rotates_it(self) -> None:
+        self._setup({"token-live": 100, "token-b": 0})
+        live = ga._read_json(ga._auth_file())
+        live["https://auth.x.ai::client"]["key"] = "token-live"
+        self.assertTrue(ga._write_json(ga._auth_file(), live))
+
+        self.assertEqual(self._run()[0], 0)
+
+        self.assertEqual(self._live_email(), "work@example.test")
+
     def test_autoswitch_skips_a_spare_whose_quota_cannot_be_read(self) -> None:
         self._setup({"token-a": 100, "token-b": None})
         rc, out = self._run()

@@ -1260,6 +1260,38 @@ class AutoswitchCommandTests(_HomeMixin):
         switch.assert_called_once_with("beta")
         self.assertNotIn("Could not determine usage", out + err)
 
+    def test_autoswitch_uses_the_live_token_after_claude_rotates_it(self):
+        self._enable_autoswitch(switch_when_used_pct=100, switch_window="either")
+        ca._write_profile(
+            self.home / "accounts" / "alpha.json",
+            _oauth(access="at-old", refresh="rt-old"),
+            {"email": "alpha@example.test"},
+        )
+        self.write_profile(
+            "beta", _oauth(access="at-beta", refresh="rt-beta", expires_in_ms=48 * 3600 * 1000)
+        )
+        self.mark_current("alpha")
+        (self.home / ".claude.json").write_text(
+            json.dumps({"oauthAccount": {"emailAddress": "alpha@example.test"}}),
+            encoding="utf-8",
+        )
+        self.set_active(_oauth(access="at-live", refresh="rt-live"))
+
+        def fetch(token, **_kwargs):
+            return {
+                "at-old": self._snapshot(error="HTTP 401 from usage endpoint"),
+                "at-live": self._snapshot(100),
+                "at-beta": self._snapshot(0),
+            }[token]
+
+        with (
+            mock.patch.object(cu, "fetch_usage", side_effect=fetch),
+            mock.patch.object(ca, "have", return_value=False),
+        ):
+            self.assertEqual(self.quiet(ca.main, ["autoswitch"]), 0)
+
+        self.assertEqual(self.active_oauth()["accessToken"], "at-beta")
+
     def test_candidates_are_probed_via_their_own_token_never_the_live_creds(self):
         # Given: two profiles, both at/above the switch threshold (no qualifying candidate)
         self._enable_autoswitch()

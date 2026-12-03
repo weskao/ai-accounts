@@ -403,12 +403,12 @@ official `claude auth login` in each.
 
 | Command | Worth knowing |
 | --- | --- |
-| `claude-accounts` | Same workflow as Codex; `login-switch` runs `claude auth login` |
+| `claude-accounts` | `login-switch` runs `claude auth login`; auto-switch checks the current Claude Code login's quota |
 | `agy-accounts` | `list` is slow (one account at a time) — see [Fast Antigravity lists](#fast-antigravity-lists); `usage` checks only the active account; `api-schema` prints agy's reply fields for [change watching](#watching-agys-api-for-changes) |
-| `grok-accounts` | `list` shows SuperGrok plan and weekly usage; auto-switches on the weekly window |
+| `grok-accounts` | `list` shows SuperGrok plan and weekly usage; auto-switch checks the live login's weekly window |
 | `vibe-accounts` | API-key profiles with no quota data; `refresh` is not needed for static keys; no auto-switch |
-| `copilot-accounts` | `list` shows the monthly AI-credit balance; `refresh` only checks the token is still valid; auto-switches on the monthly window |
-| `devin-accounts` | `list` shows daily and weekly quota; `refresh` only checks the API key is still accepted; auto-switches on the weekly window by default |
+| `copilot-accounts` | `list` shows the monthly AI-credit balance; `refresh` checks token validity; auto-switch checks the live login's monthly window |
+| `devin-accounts` | `list` shows daily and weekly quota; `refresh` checks API key validity; auto-switch checks the live login's weekly window by default |
 | `opencode-accounts` | Lists and switches opencode's own logins (it never copies tokens); `save`, `sync` and `refresh` are explanatory no-ops; auto-switches per integration — see [opencode logins](#opencode-logins) |
 
 Run `<tool> help` for the full command list of any tool.
@@ -1117,6 +1117,9 @@ To restart or re-register the timer on any supported OS, re-run
 the systemd user timer on Linux (or replaces the cron entry), and replaces the
 Task Scheduler task on Windows. `ai-accounts config` changes are read on the
 next timer tick; they do not require a restart.
+On macOS and Linux, the timer and Stop hooks also look in `~/.local/bin`,
+`~/bin`, and `/usr/local/bin` for provider CLIs. On macOS they also look in
+`/opt/homebrew/bin`.
 Telegram notifications from timer runs include the scheduler and job label:
 `launchd: com.ai_accounts.autoswitch` on macOS,
 `systemd: com.ai_accounts.autoswitch.timer` or `cron: ai-accounts-autoswitch`
@@ -1130,6 +1133,8 @@ install: `uv tool install --reinstall <path-to-repo>`.
 `copilot-accounts autoswitch` switches off the active profile once its monthly
 quota reaches `switch_when_used_pct`; Copilot has no Stop hook, so the timer is
 its only trigger, and the new account applies on Copilot CLI's next launch.
+When Copilot replaces its stored token, auto-switch can still match the saved
+profile by the signed-in GitHub host and login.
 `grok-accounts autoswitch` does the same on the weekly SuperGrok window, also
 from the timer only; run from a terminal, it then resumes with `grok --continue`.
 `devin-accounts autoswitch` reads the weekly window by default (the
@@ -1185,6 +1190,10 @@ The target is the saved profile with the lowest usage still under the threshold,
 ties broken by profile name. When activating it fails — a deleted profile, a
 credential the CLI refuses — the next candidate in that order is tried, so one
 dead profile cannot strand you on an exhausted account.
+
+Claude, Codex, Copilot, Devin, and Grok check the current account with the
+live CLI credentials. Inactive candidates are checked with their own saved
+credentials.
 
 Antigravity is the exception: `agy` reports quota only for the session that is
 *live*, so reading a candidate's quota means writing its credential into the

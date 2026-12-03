@@ -1073,19 +1073,13 @@ def cmd_switch_interactive() -> int:
 # activating it, and how to actually switch. The engine owns every decision
 # (threshold, candidate selection, notifications) — see autoswitch.py.
 
-def _autoswitch_probe(name: str) -> claude_usage.UsageWindow | None:
-    """One saved profile's usage window, probed with its OWN access token.
-
-    Which window (weekly by default, 5h opt-in) is the shared engine's call —
-    see ``autoswitch.pick_window``; picking one here is how the providers would
-    drift apart. Never writes the live credentials file or keychain — this must
-    be safe to call on every saved profile, active or not, without changing
-    which account is live. None on a missing/unreadable profile, no access
-    token, or a probe error (incl. HTTP 401/403) — skips the candidate."""
-    profile_file = _profile_file(name)
-    if profile_file is None or not profile_file.is_file():
-        return None
-    oauth = _read_profile_oauth(profile_file)
+def _autoswitch_probe(name: str, oauth: dict | None = None) -> claude_usage.UsageWindow | None:
+    """Probe live OAuth for the active profile, or read the spare's own token."""
+    if oauth is None:
+        profile_file = _profile_file(name)
+        if profile_file is None or not profile_file.is_file():
+            return None
+        oauth = _read_profile_oauth(profile_file)
     access_token = oauth.get("accessToken") if oauth else None
     if not (isinstance(access_token, str) and access_token):
         return None
@@ -1167,14 +1161,15 @@ def _render_autoswitch(outcome: autoswitch.SwitchOutcome) -> None:
 def cmd_autoswitch() -> int:
     account_dir = _account_dir()
     profiles = [p.stem for p in sorted(account_dir.glob("*.json"))] if account_dir.is_dir() else []
-    active_profile = _active_profile()
+    live = _read_active_oauth()
+    active_profile = _active_profile(live) if live is not None else None
     active = active_profile.stem if active_profile is not None else None
 
     outcome = autoswitch.run_autoswitch(
         "claude",
         profiles,
         active,
-        _autoswitch_probe,
+        lambda name: _autoswitch_probe(name, live if name == active else None),
         _autoswitch_switch,
         # SAFETY: no terminal, no restart — build_restart hands back None for a
         # non-interactive run, so an unattended timer poll spawns nothing.

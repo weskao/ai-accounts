@@ -675,6 +675,14 @@ class CopilotAccountsTests(unittest.TestCase):
         self.assertEqual(ca._read_active(), _TOKEN)
         self.assertIn("below the switch threshold", out)
 
+    def test_autoswitch_recognizes_the_signed_in_user_after_token_rotation(self) -> None:
+        self._autoswitch_setup({"token-live": 100, self._SPARE_TOKEN: 0})
+        self._sign_in("token-live", login="activeuser")
+
+        self.assertEqual(self._run_autoswitch()[0], 0)
+
+        self.assertEqual(ca._read_active(), self._SPARE_TOKEN)
+
     def test_autoswitch_works_on_a_machine_with_only_a_plaintext_login(self) -> None:
         # Headless Linux: no keyring, Copilot kept the token in config.json.
         self._autoswitch_setup({_TOKEN: 100, self._SPARE_TOKEN: 0})

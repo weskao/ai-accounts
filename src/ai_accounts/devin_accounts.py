@@ -643,13 +643,12 @@ def _restore_live(raw: str | None) -> None:
 
 # ── autoswitch ───────────────────────────────────────────────────────────────
 
-def _autoswitch_probe(name: str) -> UsageWindow | None:
-    """One saved profile's decisive window (daily = the short window, weekly =
-    the default per `switch_window`), read with its OWN key — never the live
-    credentials.toml, so probing a spare cannot change the active account."""
-    path = _profile_file(name)
-    payload = _load_profile(path) if path is not None else None
-    usage = devin_usage.fetch_usage(_key(payload))
+def _autoswitch_probe(name: str, key: str | None = None) -> UsageWindow | None:
+    """Read the configured window with the current login or the spare's own key."""
+    if key is None:
+        path = _profile_file(name)
+        key = _key(_load_profile(path)) if path is not None else None
+    usage = devin_usage.fetch_usage(key)
     return None if usage.error else autoswitch.pick_window(usage.daily, usage.weekly)
 
 
@@ -668,12 +667,15 @@ def _autoswitch_resume() -> bool:
 
 
 def cmd_autoswitch() -> int:
-    active = _active_profile()
+    live = _read_creds()
+    active_profile = _active_profile(live) if live is not None else None
+    active = active_profile.stem if active_profile is not None else None
+    key = _key(live)
     outcome = autoswitch.run_autoswitch(
         "devin",
         [path.stem for path in _profiles()],
-        active.stem if active is not None else None,
-        _autoswitch_probe,
+        active,
+        lambda name: _autoswitch_probe(name, key if name == active else None),
         _autoswitch_switch,
         # SAFETY: no terminal, no restart — an unattended timer poll spawns nothing.
         autoswitch.build_restart("devin", _autoswitch_resume, interactive=sys.stdout.isatty()),

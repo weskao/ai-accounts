@@ -330,6 +330,18 @@ def have(cmd: str) -> bool:
     return shutil.which(cmd) is not None
 
 
+def extend_background_path() -> None:
+    """Make user-installed CLIs visible to hooks and schedulers with a minimal PATH."""
+    if IS_WINDOWS:
+        return
+    home = Path.home()
+    paths = os.get_exec_path()
+    fallbacks = [str(home / ".local" / "bin"), str(home / "bin"), "/usr/local/bin"]
+    if IS_MACOS:
+        fallbacks.append("/opt/homebrew/bin")
+    os.environ["PATH"] = os.pathsep.join(dict.fromkeys(paths + fallbacks))
+
+
 def package_version() -> str:
     """Running ai-accounts version (the package constant; no metadata lookup)."""
     from . import __version__

@@ -298,12 +298,16 @@ def _env_token() -> tuple[str, str] | None:
     return None
 
 
+def _read_stored_token() -> str | None:
+    return _read_keychain_token() or _read_plaintext_token()
+
+
 def _read_active() -> str | None:
     """The stored login: the keyring item for config.json's signed-in login,
     then its plaintext `authTokens` entry, then an exported env var as the last
     resort. Deliberately store-first (so `save` captures the login, not a PAT)
     even though the CLI itself prefers an exported env var over the store."""
-    from_store = _read_keychain_token() or _read_plaintext_token()
+    from_store = _read_stored_token()
     if from_store:
         return from_store
     env = _env_token()
@@ -835,12 +839,12 @@ def cmd_switch(name: str) -> int:
     return cmd_who()
 
 
-def _autoswitch_probe(name: str) -> UsageWindow | None:
-    """One saved profile's monthly window, read with its OWN token — never the
-    live keyring slot, so probing a spare cannot change the active account."""
-    path = _profile_file(name)
-    payload = _load_profile(path) if path is not None else None
-    usage = copilot_usage.fetch_usage(_token(payload))
+def _autoswitch_probe(name: str, token: str | None = None) -> UsageWindow | None:
+    """Read the monthly window with the current login or the spare's own token."""
+    if token is None:
+        path = _profile_file(name)
+        token = _token(_load_profile(path)) if path is not None else None
+    usage = copilot_usage.fetch_usage(token)
     return None if usage.error else usage.plan_usage
 
 
@@ -849,12 +853,20 @@ def _autoswitch_switch(name: str) -> bool:
 
 
 def cmd_autoswitch() -> int:
-    active = _active_profile()
+    profiles = _profiles()
+    stored = _read_stored_token()
+    env = _env_token() if stored is None else None
+    token = stored or (env[1] if env else None)
+    active_profile = _active_profile(token) if token else None
+    if active_profile is None and stored:
+        # Copilot can replace the token without changing the signed-in host/login.
+        active_profile = _listed_active_profile(profiles)
+    active = active_profile.stem if active_profile is not None else None
     outcome = autoswitch.run_autoswitch(
         "copilot",
-        [path.stem for path in _profiles()],
-        active.stem if active is not None else None,
-        _autoswitch_probe,
+        [path.stem for path in profiles],
+        active,
+        lambda name: _autoswitch_probe(name, token if name == active else None),
         _autoswitch_switch,
         # No restart hook: Copilot CLI reads the keyring on its next launch, and
         # there is no resume command to spawn (providers.py leaves it verdictless).
