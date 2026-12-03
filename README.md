@@ -309,6 +309,7 @@ codex-accounts list --json                    # Print saved profiles and usage a
 codex-accounts usage                          # Show the active profile's plan and usage
 codex-accounts switch <profile_name>          # Switch to a saved profile
 codex-accounts refresh --all                  # Refresh tokens for every saved profile
+codex-accounts autoswitch                     # Check quota and switch when the threshold is reached
 codex-accounts login-switch <profile_name>    # Select a workspace during login and save it under this name
 codex-accounts remove <profile_name>          # Delete a saved profile
 codex-accounts help                           # Show available commands
@@ -337,6 +338,9 @@ exists; older Codex and standalone sessions must be reopened to use the account.
 Background `autoswitch` keeps its existing restart policy and never restarts the
 shared daemon. `save` stores the current login; use `switch <profile_name>` to
 apply it to a running shared daemon.
+Auto-switch checks the current Codex login's quota with its live credentials,
+including after Codex rotates its token. Spare profiles are checked with their
+own saved credentials.
 
 The other provider tools use the same commands — swap `codex-accounts` for the
 tool you need. For example:

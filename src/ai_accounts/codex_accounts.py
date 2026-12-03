@@ -1260,22 +1260,19 @@ def cmd_switch_interactive() -> int:
 # activating it, and how to actually switch. The engine owns every decision
 # (threshold, candidate selection, notifications) — see autoswitch.py.
 
-def _autoswitch_probe(name: str) -> usage_format.UsageWindow | None:
-    """One saved profile's usage window, read from its OWN file.
+def _autoswitch_probe(name: str, auth: dict | None = None) -> usage_format.UsageWindow | None:
+    """Read the active login's quota or load a candidate's saved credentials.
 
-    Which window (weekly by default, 5h opt-in) is the shared engine's call —
-    see ``autoswitch.pick_window``; picking one here is how the providers would
-    drift apart. Never touches the live auth.json or keychain — this must be
-    safe to call on every saved profile, active or not, without changing which
-    account is live. None on a missing profile or a probe error (skips the
-    candidate).
+    Probing never activates a candidate. A missing profile or failed probe
+    leaves its usage unknown.
     """
-    profile_file = _profile_file(name)
-    if profile_file is None or not profile_file.is_file():
-        return None
-    auth = _load_profile(profile_file)
     if auth is None:
-        return None
+        profile_file = _profile_file(name)
+        if profile_file is None or not profile_file.is_file():
+            return None
+        auth = _load_profile(profile_file)
+        if auth is None:
+            return None
     snapshot = usage_format.fetch_usage(auth)
     if snapshot.error:
         return None
@@ -1334,14 +1331,20 @@ def _render_autoswitch(outcome: autoswitch.SwitchOutcome) -> None:
 def cmd_autoswitch() -> int:
     account_dir = _account_dir()
     profiles = [p.stem for p in sorted(account_dir.glob("*.json"))] if account_dir.is_dir() else []
-    active_profile = _active_profile()
+    active_text = _read_active_auth_text()
+    active_profile = _active_profile(active_text) if active_text is not None else None
     active = active_profile.stem if active_profile is not None else None
+    active_auth = _parse_auth(active_text)
+
+    def probe(name: str) -> usage_format.UsageWindow | None:
+        # Codex can rotate the live token before the saved profile is updated.
+        return _autoswitch_probe(name, active_auth if name == active else None)
 
     outcome = autoswitch.run_autoswitch(
         "codex",
         profiles,
         active,
-        _autoswitch_probe,
+        probe,
         _autoswitch_switch,
         # SAFETY: no terminal, no restart — build_restart hands back None for a
         # non-interactive run, so an unattended timer poll spawns nothing.

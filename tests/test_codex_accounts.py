@@ -2538,10 +2538,45 @@ class AutoswitchCommandTests(_CodexHomeMixin):
         self.assertEqual(rc, 0)
         switch.assert_not_called()
 
+    def test_rotated_active_login_switches_when_either_window_reaches_100(self):
+        self._enable_autoswitch(switch_when_used_pct=100, switch_window="either")
+        stale = _auth_payload("acct-a", "alpha@example.com", expires_in=-1)
+        live = _auth_payload("acct-a", "alpha@example.com")
+        spare = _auth_payload("acct-b", "beta@example.com")
+        self.write_auth(live)
+        self.write_profile("alpha", stale)
+        self.write_profile("beta", spare)
+        self.mark_current("alpha")
+
+        usage_by_token = {
+            stale["tokens"]["access_token"]: "HTTP 401 from usage endpoint",
+            live["tokens"]["access_token"]: (100, 20),
+            spare["tokens"]["access_token"]: (0, 5),
+        }
+
+        def request_usage(token, account_id):
+            usage = usage_by_token[token]
+            if isinstance(usage, str):
+                return usage
+            hourly, weekly = usage
+            return {
+                "rate_limit": {
+                    "primary_window": {"used_percent": hourly, "limit_window_seconds": 18_000},
+                    "secondary_window": {"used_percent": weekly, "limit_window_seconds": 604_800},
+                },
+            }
+
+        with mock.patch.object(usage_format, "_request_usage", side_effect=request_usage), \
+                mock.patch.object(ca, "have", return_value=False):
+            rc = self.run_quiet(ca.cmd_autoswitch)
+
+        self.assertEqual(rc, 0)
+        saved_login = json.loads((self.home / "auth.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved_login["tokens"]["account_id"], "acct-b")
+
     def test_candidates_are_probed_via_their_own_file_never_the_live_auth(self):
         # Given: two profiles, both at/above the switch threshold (no qualifying candidate)
         self._enable_autoswitch()
-        self.write_auth(_auth_payload("acct-a", "a@x.com"))
         # The live auth carries a rotated token the alpha profile does not.
         self.write_auth(_auth_payload("acct-a", "a@x.com", refresh_token="rt-live"))
         self.write_profile("alpha", _auth_payload("acct-a", "a@x.com", refresh_token="rt-alpha"))
@@ -2559,10 +2594,9 @@ class AutoswitchCommandTests(_CodexHomeMixin):
                 mock.patch.object(ca, "cmd_switch") as switch:
             rc = self.run_quiet(ca.cmd_autoswitch)
 
-        # Then: only the profiles' OWN files were probed — never the live auth.json —
-        # and the active credentials were never touched (no switch was triggered)
+        # The active quota uses the live login; the candidate uses its saved token.
         self.assertEqual(rc, 0)
-        self.assertEqual(set(probed), {"rt-alpha", "rt-beta"})
+        self.assertEqual(probed, ["rt-live", "rt-beta"])
         switch.assert_not_called()
         self.assertEqual(ca._auth_file().read_text(encoding="utf-8"), before)
 
