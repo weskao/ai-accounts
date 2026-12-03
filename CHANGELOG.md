@@ -1,3 +1,9 @@
+## [0.34.1] - 2026-12-03
+
+### 🐛 Bug Fixes
+
+- **codex:** Probe live login for autoswitch
+- **autoswitch:** Use live credentials across providers
 ## [0.34.0] - 2026-12-02
 
 ### 🚀 Features
