@@ -247,7 +247,7 @@ the exit code never changes. Turn it off with
 | `ai-accounts --version` / `ai-accounts version` | Print the current ai-accounts version |
 | `<command> update` / `<command> --update` | Update ai-accounts to the latest release (same for every command below; no prompts) |
 | `ai-accounts migrate [status \| --dry-run]` | Migrate local data and repair hooks/timer (runs automatically after an upgrade) |
-| `codex-accounts` | Manage Codex CLI profiles and show ChatGPT plans and OAuth usage |
+| `codex-accounts` | Manage Codex profiles, show quota, and get scheduled and early reset notices |
 | `claude-accounts` | Manage Claude Code profiles and quota usage |
 | `agy-accounts` | Manage Antigravity profiles and quota usage |
 | `grok-accounts` | Manage Grok Build OAuth profiles |
@@ -327,6 +327,9 @@ Codex tables, the switch picker, and account details use the plan names
 code for automation. When available, the usage response supplies the current plan.
 If the service returns a period other than five hours or one week, the corresponding
 column shows the duration beside each percentage. A dash means the value is unavailable.
+The background timer watches both quota windows for every saved Codex profile.
+It also reports when a window with prior usage clears to 0% ahead of schedule.
+See [Quota-reset notifications](#quota-reset-notifications).
 
 `codex-accounts switch` (including the picker) restarts an existing local shared
 Codex daemon after installing the selected credentials. This makes connected
@@ -1252,9 +1255,9 @@ source device (see [Auto-switch](#auto-switch)).
 
 `reset_notify` (default `true`) sends a notification when a provider's quota
 window resets and full usage is available again. `reset_notify_min_used_pct`
-(default `90`) gates it: only a window that was at least that heavily used
-just before it reset triggers a notification, so a window that reset while
-barely touched stays quiet. Both are `ai-accounts config` keys (group
+(default `90`) normally sets the minimum prior usage. Before a Codex window's
+recorded deadline, a full clear or a deadline jump with falling usage can
+trigger a notification below this threshold. Both are `ai-accounts config` keys (group
 "Notifications"), also available from every per-provider `config` (the
 config is shared), e.g. `devin-accounts config` or `opencode-accounts config`.
 
@@ -1267,14 +1270,13 @@ fall in usage reveals it. A fall counts as a reset when the reset time
 since the previous scan. A freshly issued window lands hours further out; a
 window merely ageing out has a reset time that advances only as fast as the
 clock, which is the signature that keeps gradual decay from reading as a
-reset. Without such a jump, a fall of at least 50 points still counts if the
-reset time **stayed put**, any fall beyond a 10-point noise floor counts — a
-fixed window cannot fall at all without having been cleared. Providers differ
+reset. When the reset time **stayed put**, a fall of at least 10 points counts
+because a fixed window's usage normally only rises. Providers differ
 here and both shapes are handled: codex zeroes its 5h and weekly windows and
 restarts the weekly count from the reset moment (its deadline jumps), while
 claude zeroes both but leaves the weekly deadline where it was. A reset time
 that moved but did not jump is the sliding-decay shape, and needs a fall of at
-least 50 points. All routes share the `reset_notify_min_used_pct` gate.
+least 50 points. The minimum prior usage applies to these fall-only heuristics.
 
 An **account plan change is not a reset**, and is excluded before either
 route runs. Moving from a 1x to a 5x account (or 5x to 20x) leaves the same
@@ -1292,11 +1294,9 @@ Because detection is a periodic scan, **neither route needs the window to
 still read 0% when the tick lands** — you may well have started using the
 fresh quota already. The scheduled route ignores the fresh percentage
 entirely, and the off-schedule route asks what the window's end did, not how
-low the reading landed, so an early reset caught at 5%, 15%, 40% or 60% used
-still notifies. The one gap left: with the deadline unmoved, a reset is missed
-if the fresh window was re-consumed to within 10 points of the old reading
-inside a single tick (95% down to 86%, say) — at that point the fall is
-indistinguishable from reporting jitter.
+low the reading landed. Codex can still report below the threshold when usage
+has resumed if the deadline jumped and usage is lower than before. A small
+fall with an unmoved deadline can also be reporting jitter.
 
 Every notification also says **how long ago** each window reset, e.g.
 `• codex · work · weekly (reset 2d 9h ago, was 100%)` — the units follow the
@@ -1315,6 +1315,8 @@ its "usable again" notification. Each timer tick sends at most one grouped
 notification over the configured `notify` channel, covering every window
 that reset since the previous tick. The title counts the windows per
 provider (`codex ×1, claude ×2, agy ×1`).
+The timer keeps the last good reading when a saved profile's usage is unavailable
+and retries detected resets on later ticks if delivery fails.
 
 `docs/quota-reset-cases.md` is the full case table — every scenario the
 detection rule was verified against, with the number of notifications each

@@ -357,9 +357,9 @@ MESSAGES: dict[str, dict[str, str]] = {
     "config.reset_notify.help": {
         "zh-TW": "當某提供者的配額視窗重置、恢復可用時發出通知。"
     },
-    "config.reset_notify_min_used_pct.label": {"zh-TW": "↳ 僅在重置前已用 ≥（%）時通知"},
+    "config.reset_notify_min_used_pct.label": {"zh-TW": "↳ 重置前最低用量（%）"},
     "config.reset_notify_min_used_pct.help": {
-        "zh-TW": "只有重置前已用量達到至少 {value}% 才通知。"
+        "zh-TW": "重置前用量達 {value}% 即通知。Codex 確認提前重置時，用量低於門檻也會通知。"
     },
     "config.reset_expiry_notify.label": {"zh-TW": "重置券到期前提醒"},
     "config.reset_expiry_notify.help": {

@@ -146,6 +146,46 @@ class DetectTests(unittest.TestCase):
 
         self.assertEqual(events, [])
 
+    def test_codex_full_early_reset_reports_even_low_usage_across_profiles(self) -> None:
+        now = 1_000_000
+        before = {
+            "work": {"hourly": _win(3, now + 17_700, "team"), "weekly": _win(41, now + 600_000, "team")},
+            "spare": {"weekly": _win(53, now + 200_000, "team")},
+        }
+        after = {
+            "work": {"hourly": _win(0, now + 18_000, "team"), "weekly": _win(0, now + 604_800, "team")},
+            "spare": {"weekly": _win(0, now + 604_800, "team")},
+        }
+        state, _ = qr.detect({}, {"codex": before}, now - 300, min_used_pct=90)
+        state, events = qr.detect(state, {"codex": after}, now, min_used_pct=90)
+        self.assertEqual(
+            [(event.profile, event.window, event.used_pct, event.reset_at) for event in events],
+            [
+                ("work", "hourly", 3, now - 300),
+                ("work", "weekly", 41, now - 300),
+                ("spare", "weekly", 53, now - 300),
+            ],
+        )
+        _, again = qr.detect(state, {"codex": after}, now + 300, min_used_pct=90)
+        self.assertEqual(again, [])
+
+    def test_zero_threshold_still_ignores_a_window_already_at_zero(self) -> None:
+        state = {"codex/work/hourly": {"reset_time": 1000, "used_pct": 0}}
+        snapshot = {"codex": {"work": {"hourly": _win(0, 2000)}}}
+
+        _, events = qr.detect(state, snapshot, now=1100, min_used_pct=0)
+
+        self.assertEqual(events, [])
+
+    def test_codex_early_deadline_jump_reports_below_threshold_after_usage_resumes(self) -> None:
+        state = {"codex/work/weekly": {"reset_time": 250_000, "used_pct": 41, "seen_at": 900}}
+        for fresh_deadline, expected_events in ((605_800, 1), (250_000, 0)):
+            with self.subTest(fresh_deadline=fresh_deadline):
+                snapshot = {"codex": {"work": {"weekly": _win(5, fresh_deadline)}}}
+                _, events = qr.detect(state, snapshot, now=1000, min_used_pct=90)
+
+                self.assertEqual(len(events), expected_events)
+
     def test_jitter_under_60s_does_not_fire(self) -> None:
         state = {"codex/work/hourly": {"reset_time": 1000, "used_pct": 95}}
         # Only 30s later than the previous reset_time — within jitter tolerance.
@@ -591,6 +631,13 @@ class PlanChangeTests(unittest.TestCase):
         self.assertEqual(entry["used_pct"], 19)
         self.assertEqual(entry["plan"], "team · 5x")
 
+    def test_an_expired_deadline_does_not_report_a_plan_change_as_a_reset(self) -> None:
+        state = {"claude/work/weekly": {"reset_time": 1000, "used_pct": 95, "plan": "pro"}}
+
+        _, events = self._tick(state, 0, 605_800, "team · 5x", now=1100)
+
+        self.assertEqual(events, [])
+
     def test_a_real_reset_after_a_plan_upgrade_still_fires(self) -> None:
         now = 1_000_000
         deadline = now + 3 * self.DAY
@@ -671,7 +718,7 @@ class CollectTests(unittest.TestCase):
         ):
             self.assertIsNone(qr._collect_one(provider))
 
-    def test_parses_windows_and_skips_no_quota_api_profiles(self) -> None:
+    def test_parses_windows_and_marks_unreadable_profiles(self) -> None:
         provider = Provider(
             "codex", "codex-accounts", "ai_accounts.codex_accounts", "codex", "", "",
             reset_windows=("hourly", "weekly"),
@@ -694,8 +741,39 @@ class CollectTests(unittest.TestCase):
         ):
             result = qr._collect_one(provider)
 
-        self.assertEqual(set(result), {"work"})
+        self.assertEqual(result["unverified"], {})
         self.assertEqual(result["work"]["hourly"], qr.WindowSnapshot(used_pct=42, reset_time=1000))
+
+    def test_incomplete_collection_keeps_the_baseline_until_the_window_recovers(self) -> None:
+        codex = next(p for p in PROVIDERS if p.key == "codex")
+        state = {
+            "codex/work/hourly": {"reset_time": 1000, "used_pct": 98, "seen_at": 500},
+            "codex/work/weekly": {"reset_time": 500_000, "used_pct": 60, "seen_at": 500},
+            "codex/removed/hourly": {"reset_time": 1000, "used_pct": 90},
+        }
+        payload = [{"name": "work", "usage": {"weekly": {"percent": 62, "reset_time": 500_000}}}]
+        done = subprocess.CompletedProcess([], 0, stdout=json.dumps(payload))
+        with mock.patch.object(qr.u, "run", return_value=done):
+            snapshot = qr._collect_one(codex)
+        state, _ = qr.detect(state, {"codex": snapshot}, now=1100, min_used_pct=90)
+        self.assertNotIn("codex/removed/hourly", state)
+
+        _, events = qr.detect(
+            state, {"codex": {"work": {"hourly": _win(0, 18_000)}}}, now=1400, min_used_pct=90,
+        )
+        self.assertEqual([(event.window, event.used_pct) for event in events], [("hourly", 98)])
+
+    def test_codex_observed_early_stays_early_when_another_provider_delays_the_tick(self) -> None:
+        codex = next(p for p in PROVIDERS if p.key == "codex")
+        state = {"codex/work/hourly": {"reset_time": 1000, "used_pct": 40, "seen_at": 500}}
+        payload = [{"name": "work", "usage": {"refreshed_at": 950, "hourly": {"percent": 0, "reset_time": 18_950}}}]
+        done = subprocess.CompletedProcess([], 0, stdout=json.dumps(payload))
+        with mock.patch.object(qr.u, "run", return_value=done):
+            snapshot = qr._collect_one(codex)
+
+        _, events = qr.detect(state, {"codex": snapshot}, now=1100, min_used_pct=90)
+
+        self.assertEqual([(event.used_pct, event.reset_at_bound) for event in events], [(40, True)])
 
     def test_carries_the_reported_plan_onto_every_window(self) -> None:
         # detect() needs the plan to tell an upgrade's rescaled percentage
@@ -1035,6 +1113,37 @@ class RunTickExpiryTests(StateFileTests):
         aw.save_config({"reset_notify": False, "reset_expiry_notify": False})
 
         self._tick(full=True).assert_not_called()
+
+
+def test_reset_notification_is_retried_after_usage_returns(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("AI_ACCOUNTS_CONFIG_JSON", str(tmp_path / "config.json"))
+    aw.save_config({"reset_notify": True, "notify": "telegram"})
+    ticks = [
+        (500, {"codex": {"work": {"hourly": _win(95, 1000)}}}),
+        (1100, {"codex": {"work": {"hourly": _win(0, 2000)}}}),
+        (1300, {"codex": {"work": {"hourly": _win(96, 1900)}}}),
+        (1400, {"codex": None}),
+    ]
+    with mock.patch.object(qr, "report", side_effect=[False, True]) as report:
+        for now, snapshot in ticks:
+            with mock.patch.object(qr.time, "time", return_value=now):
+                qr.run_tick(lambda snapshot=snapshot: snapshot, full=False)
+
+    event = qr.ResetEvent("codex", "work", "hourly", 95, 2000, reset_at=1000)
+    assert report.call_args_list == [mock.call([event], 1100), mock.call([event], 1300)]
+
+
+def test_overlapping_reset_ticks_do_not_collect_twice(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("AI_ACCOUNTS_CONFIG_JSON", str(tmp_path / "config.json"))
+    aw.save_config({"reset_notify": True})
+
+    def collect():
+        second_collect = mock.Mock(return_value={})
+        qr.run_tick(second_collect, full=False)
+        second_collect.assert_not_called()
+        return {}
+
+    qr.run_tick(collect, full=False)
 
 
 if __name__ == "__main__":

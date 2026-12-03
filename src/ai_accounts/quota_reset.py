@@ -36,7 +36,7 @@ import time
 from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
@@ -49,6 +49,7 @@ from .providers import PROVIDERS, Provider
 # imported) so this module's only autoswitch dependency stays load_config/
 # notify, per the import-direction contract above.
 _CONFIG_ENV = "AI_ACCOUNTS_CONFIG_JSON"
+_PENDING_KEY = "_pending"
 
 # config_schema's declared default for reset_notify_min_used_pct — used only
 # as a fallback if a hand-edited config has a non-numeric value there.
@@ -95,6 +96,7 @@ class WindowSnapshot:
     # detect() needs it to tell an upgrade from a cleared counter. None when
     # the provider does not report one (agy's cache carries no plan).
     plan: str | None = None
+    observed_at: int | None = None
 
 
 # provider key -> (profile name -> window key -> WindowSnapshot), or None when
@@ -106,7 +108,8 @@ Snapshot = dict[str, ProviderSnapshot | None]
 # "<provider>/<profile>/<window>" -> {"reset_time": int, "used_pct": int,
 # "seen_at": int, "plan": str | None}. seen_at is when that reading was taken
 # and plan the account's tier then; a state file from before either existed
-# simply lacks the key, and gains it on the next write.
+# simply lacks the key, and gains it on the next write. The reserved pending
+# entry stores undelivered notifications alongside the window baselines.
 State = dict[str, dict[str, Any]]
 
 
@@ -172,11 +175,13 @@ def _read_state(path: Path | None = None) -> State:
     return data if isinstance(data, dict) else {}
 
 
-def _write_state(state: State, path: Path | None = None) -> None:
+def _write_state(state: State, path: Path | None = None) -> bool:
     try:
         u.atomic_write_json(path or state_path(), state)
     except OSError as exc:
         u.log_red(f"Could not record quota-reset state: {exc}")
+        return False
+    return True
 
 
 # ── collection ───────────────────────────────────────────────────────────────
@@ -284,16 +289,21 @@ def _collect_one(provider: Provider, expiries: Expiries | None = None) -> Provid
         return None
     profiles: ProviderSnapshot = {}
     for entry in entries:
-        if not isinstance(entry, dict) or entry.get("no_quota_api"):
-            continue
+        if not isinstance(entry, dict):
+            return None
         name = entry.get("name")
+        if not isinstance(name, str):
+            return None
+        windows: ProfileWindows = {}
+        profiles[name] = windows
         usage = entry.get("usage")
-        if not isinstance(name, str) or not isinstance(usage, dict):
+        if entry.get("no_quota_api") or not isinstance(usage, dict):
             continue
         plan = entry.get("plan")
         if not isinstance(plan, str) or not plan:
             plan = None
-        windows: ProfileWindows = {}
+        refreshed_at = usage.get("refreshed_at") if provider.key == "codex" else None
+        observed_at = refreshed_at if type(refreshed_at) is int else None
         for window in provider.reset_windows:
             raw = usage.get(window)
             if not isinstance(raw, dict):
@@ -301,9 +311,8 @@ def _collect_one(provider: Provider, expiries: Expiries | None = None) -> Provid
             reset_time, percent = raw.get("reset_time"), raw.get("percent")
             if isinstance(reset_time, int) and isinstance(percent, int):
                 windows[window] = WindowSnapshot(
-                    used_pct=percent, reset_time=reset_time, plan=plan
+                    used_pct=percent, reset_time=reset_time, plan=plan, observed_at=observed_at
                 )
-        profiles[name] = windows
         if expiries is not None and (stamps := _voucher_expiries(entry)):
             # Each worker thread writes only its own provider's key.
             expiries.setdefault(provider.key, {})[name] = stamps
@@ -325,7 +334,9 @@ def collect() -> Snapshot:
 # ── detection (pure) ─────────────────────────────────────────────────────────
 
 
-def _reset_early(prev: dict[str, int], fresh: WindowSnapshot, now: int) -> bool:
+def _reset_early(
+    prev: dict[str, Any], fresh: WindowSnapshot, observed_at: int, *, above_threshold: bool, codex_early: bool
+) -> bool:
     """Did this window reset before its recorded deadline arrived?
 
     Usage falling is the tell; what the deadline did says how much of a fall
@@ -345,30 +356,22 @@ def _reset_early(prev: dict[str, int], fresh: WindowSnapshot, now: int) -> bool:
     * the deadline **moved but did not jump** — the shape a sliding window's
       gradual ageing takes, so only a deep fall (``_RESET_DROP_PCT``) counts.
 
-    A **plan change** is excluded up front: it rescales every percentage
-    without resetting anything, so it mimics a cleared counter and only the
-    reported plan distinguishes them.
+    A Codex window sampled ahead of its deadline can bypass the notification
+    threshold when it clears completely or its deadline jumps as usage falls.
 
     ``seen_at`` is absent from a state file written before it existed; the
     jump test is simply skipped for that one tick.
     """
-    prev_plan = prev.get("plan")
-    if prev_plan is not None and fresh.plan is not None and prev_plan != fresh.plan:
-        # An upgrade (1x to 5x, say) leaves the same absolute usage against a
-        # bigger allowance, so the percentage falls with the window and its
-        # deadline untouched — indistinguishable from a counter cleared in
-        # place, except by the plan itself. Re-baseline, do not notify.
-        return False
     fall = prev["used_pct"] - fresh.used_pct
     if fall <= 0:
         return False
+    if codex_early and fresh.used_pct == 0:
+        return True
     seen_at = prev.get("seen_at")
     moved = fresh.reset_time - prev["reset_time"]
-    if seen_at is not None and moved > (now - seen_at) + 60:
-        return True
-    if abs(moved) < 60:
-        return fall >= _RESET_MIN_FALL_PCT
-    return fall >= _RESET_DROP_PCT
+    if seen_at is not None and moved > (observed_at - seen_at) + 60:
+        return above_threshold or codex_early
+    return above_threshold and fall >= (_RESET_MIN_FALL_PCT if abs(moved) < 60 else _RESET_DROP_PCT)
 
 
 def detect(
@@ -377,17 +380,16 @@ def detect(
     """Compare *snapshot* against *state*; return the updated state and any
     :class:`ResetEvent`\\ s. No I/O — same inputs always give the same output.
 
-    A window fires once when the usage just before it reset was worth telling
-    the user about (``prev.used_pct >= min_used_pct``) AND the fresh reading
-    confirms a NEW reset actually happened, by either of two routes:
+    A window with prior usage and no known plan change fires once by either
+    of two routes, usually subject to ``min_used_pct``:
 
-    * **on schedule** — ``now >= prev.reset_time`` and ``fresh.reset_time >=
+    * **on schedule** — the observation reached ``prev.reset_time`` and ``fresh.reset_time >=
       prev.reset_time + 60`` (a 60s jitter tolerance against a provider's
       clock not lining up exactly with wall time);
     * **off schedule** — the deadline has NOT arrived, but usage fell and
-      something corroborates a reset: see :func:`_reset_early`. A provider
-      handing out quota early never trips the scheduled route, since its
-      recorded deadline is still in the future.
+      something corroborates a reset: see :func:`_reset_early`. Codex fixed
+      windows can also report below the minimum usage threshold when their
+      counter clears or their deadline jumps as usage falls.
 
     Collection is a periodic scan, so the fresh reading is whatever the window
     happened to be at when the tick landed — usage may already be climbing
@@ -395,34 +397,31 @@ def detect(
     scheduled route ignores ``fresh.used_pct`` entirely, and the off-schedule
     route asks how far usage fell, not how low it landed.
 
-    Both routes share the ``min_used_pct`` gate, so a window sitting at 0%
-    stays silent whichever way its ``reset_time`` moves — which is what keeps
-    a provider's sliding ``reset_at`` on a freshly reset window from firing.
-
     A provider whose :func:`collect` failed (``snapshot[provider] is None``)
-    has its state left untouched. A profile/window present in *state* but
-    absent from the fresh snapshot for a provider that DID collect
-    successfully has its key dropped.
+    keeps its state. Missing readings on listed profiles keep the last good
+    observation, and profiles absent from a successful collection are pruned.
     """
     new_state: State = dict(state)
     events: list[ResetEvent] = []
     for provider, profiles in snapshot.items():
         if profiles is None:
             continue  # collect() failed — preserve this provider's state as-is
-        fresh_keys: set[str] = set()
         for profile, windows in profiles.items():
             for window, fresh in windows.items():
                 key = f"{provider}/{profile}/{window}"
-                fresh_keys.add(key)
                 prev = state.get(key)
+                observed_at = fresh.observed_at if fresh.observed_at is not None else now
                 # (reset_at, reset_at_bound) once a route fires, else None.
                 fired: tuple[int | None, bool] | None = None
-                if prev is not None and prev["used_pct"] >= min_used_pct:
-                    # the recorded deadline arrived and a later one replaced it
-                    if now >= prev["reset_time"] and fresh.reset_time >= prev["reset_time"] + 60:
-                        fired = (prev["reset_time"], False)
-                    # or the provider reset early, off its own schedule
-                    elif _reset_early(prev, fresh, now):
+                prev_plan = prev.get("plan") if prev is not None else None
+                plan_changed = prev_plan is not None and fresh.plan is not None and prev_plan != fresh.plan
+                if prev is not None and prev["used_pct"] > 0 and not plan_changed:
+                    old_deadline = prev["reset_time"]
+                    above_threshold = prev["used_pct"] >= min_used_pct
+                    codex_early = provider == "codex" and observed_at < min(old_deadline, fresh.reset_time)
+                    if above_threshold and observed_at >= old_deadline and fresh.reset_time >= old_deadline + 60:
+                        fired = (old_deadline, False)
+                    elif _reset_early(prev, fresh, observed_at, above_threshold=above_threshold, codex_early=codex_early):
                         fired = (prev.get("seen_at"), True)
                 if fired is not None:
                     events.append(
@@ -439,11 +438,11 @@ def detect(
                 new_state[key] = {
                     "reset_time": fresh.reset_time,
                     "used_pct": fresh.used_pct,
-                    "seen_at": now,
+                    "seen_at": observed_at,
                     "plan": fresh.plan,
                 }
         prefix = f"{provider}/"
-        for key in [k for k in new_state if k.startswith(prefix) and k not in fresh_keys]:
+        for key in [k for k in new_state if k.startswith(prefix) and k[len(prefix):].rsplit("/", 1)[0] not in profiles]:
             del new_state[key]
     return new_state, events
 
@@ -514,9 +513,8 @@ def report(events: list[ResetEvent], now: int | None = None) -> bool:
     time): a reset only noticed days later is still reported, but reads as
     old news rather than as quota that just came back.
 
-    Never ``notify_once``: a reset is a one-shot fact already de-duplicated by
-    :func:`detect`'s state machine (it cannot fire twice for the same reset),
-    so a second suppression layer here would only hide a real bug.
+    :func:`detect` emits an event for each observed transition. The caller
+    keeps those events pending until this function confirms delivery.
     """
     if not events:
         return False
@@ -627,15 +625,34 @@ def run_tick(
     expiry_on = full and cfg.get("reset_expiry_notify") is True and cfg.get("notify") != "none"
     if not (resets_on or expiry_on):
         return []
+    try:
+        with u.file_lock(state_path().with_suffix(".lock"), timeout=0) as locked:
+            if locked:
+                return _collect_and_report(cfg, collect, resets_on, expiry_on)
+    except OSError as exc:
+        u.log_red(f"Could not run quota-reset scan: {exc}")
+    return []
+
+
+def _collect_and_report(
+    cfg: dict[str, Any], collect: Callable[[], Snapshot] | None, resets_on: bool, expiry_on: bool
+) -> list[ResetEvent]:
     expiries: Expiries | None = {} if expiry_on else None
     snapshot = collect() if collect else _collect_all(expiries)
     now = int(time.time())
     events: list[ResetEvent] = []
     if resets_on:
-        new_state, events = detect(_read_state(), snapshot, now, _min_used_pct(cfg))
-        _write_state(new_state)
-        if events:
-            report(events, now)
+        state = _read_state()
+        pending_data = state.pop(_PENDING_KEY, {})
+        new_state, events = detect(state, snapshot, now, _min_used_pct(cfg))
+        pending = []
+        if cfg.get("notify") != "none":
+            pending = [ResetEvent(**item) for item in pending_data.get("events", [])] + events
+        if pending:
+            new_state[_PENDING_KEY] = {"events": [asdict(event) for event in pending]}
+        if _write_state(new_state) and pending and report(pending, now):
+            del new_state[_PENDING_KEY]
+            _write_state(new_state)
     if expiries is not None:
         hours = _int_setting(cfg, "reset_expiry_notify_hours", _DEFAULT_EXPIRY_HOURS)
         reminded, expiring = expiring_vouchers(

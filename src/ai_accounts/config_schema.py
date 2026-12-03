@@ -354,8 +354,8 @@ FIELDS: tuple[Field, ...] = (
         minimum=0,
         maximum=100,
         clamp=True,
-        label="↳ Only if it was ≥ (%) used",
-        help="Only notify when the window had reached at least {value}% used just before it reset.",
+        label="↳ Minimum usage before reset (%)",
+        help="Notify at {value}% prior usage or higher. Codex also reports confirmed early resets below this threshold.",
         group="Notifications",
     ),
     Field(

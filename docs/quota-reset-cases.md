@@ -8,14 +8,13 @@ alongside this.
 
 ## How a reset is recognised
 
-Detection is a **periodic scan** — one timer tick, default 1800s — not an event stream.
-The reading is therefore whatever the window happened to be at when the tick landed, and
-a fresh window is often already being spent by then. Nothing in the rule requires a
-near-0% reading.
+Detection is a **periodic scan** on each timer tick (every 5 minutes by default).
+Usage can already be rising when the next scan observes the reset. A clear
+deadline change can still provide evidence that a fresh window began.
 
-Every route shares one gate: the window must have been at least
-`reset_notify_min_used_pct` (default 90) used *before* it reset. A window that reset while
-barely touched is not worth a message.
+The usual gate is `reset_notify_min_used_pct` (default 90) before the reset.
+A Codex window can notify below the threshold while its old deadline is still ahead
+if it clears to 0% or its deadline jumps with a drop in usage.
 
 | Route | Evidence | Condition |
 |---|---|---|
@@ -23,6 +22,7 @@ barely touched is not worth a message.
 | Off schedule, deadline **jumped** | The end moved further out than the clock did — a new window was issued | `fresh.reset_time - prev.reset_time > (now - prev.seen_at) + 60` |
 | Off schedule, deadline **held** | A fixed window cannot fall unless it was cleared | `abs(moved) < 60` and fall `>= 10` |
 | Off schedule, deadline moved but did not jump | The sliding-decay shape, so only a deep fall counts | fall `>= 50` |
+| Codex fully cleared off schedule | A used window reaches 0% with its old and new deadlines still ahead | `prev.used_pct > 0` and `fresh.used_pct == 0` |
 | Plan changed | Not a reset at all — excluded before any route runs | a known `plan` differs from the one in state |
 
 Thresholds are module constants (`_RESET_MIN_FALL_PCT` = 10, `_RESET_DROP_PCT` = 50),
@@ -94,6 +94,10 @@ still fires later.
 | codex 5h 95% → 0%, end +5h | 1 |
 | codex weekly 95% → 0%, end 3d → 7d | 1 |
 | codex weekly 95% → 20%, end 3d → 7d | 1 |
+| codex weekly 41% → 0%, old deadline still ahead | 1 |
+| codex weekly 41% → 5%, deadline jumps before expiry | 1 |
+| codex weekly 41% → 5%, deadline unchanged | 0 |
+| codex 5h 3% → 0%, only a small deadline shift before expiry | 1 |
 | claude weekly 95% → 0%, end unchanged | 1 |
 | claude weekly 95% → 15%, end unchanged | 1 |
 | claude 5h 95% → 55%, end unchanged | 1 |
@@ -130,9 +134,8 @@ derives `now + reset_after` — a value that slides forward every scan.
 | 0% window, `reset_time` slides every scan (4 scans) | `[0, 0, 0, 0]` | 0 |
 | 95% → 0% (slid) → 95% → 0%, a full cycle | `[0, 1, 0, 1]` | 2 |
 
-Double-gated: the deadline is never reached *and* 0% is under the threshold. The second
-row is the one that matters — a sliding tick does not poison the next real reset, because
-state self-corrects as soon as real usage restores an absolute deadline.
+An already unused window stays silent even with a threshold of 0%. Once real usage
+restores an absolute deadline, the next eligible reset can notify again.
 
 ## G. agy, read from its local usage cache
 
@@ -161,19 +164,18 @@ reading came from the cache instead of quoting a next-reset time.
 | Provider | Why |
 |---|---|
 | vibe | No quota API to watch — `reset_windows` is empty, so nothing is collected |
-| copilot | The monthly window is watched, but its endpoint is unverified; a parse or HTTP failure degrades to `no_quota_api` and that profile is skipped |
+| copilot | The monthly window is watched. A parse or HTTP failure can produce `no_quota_api`, so the scan keeps the profile's last good reading |
 
-A provider whose collection failed keeps its previous state untouched, so a transient
-failure never reads as a reset.
+Unavailable provider, profile, and window readings preserve the last good snapshot.
 
 ## Timing
 
 | Question | Answer |
 |---|---|
-| How soon after a reset? | Up to one tick interval (`install-timer --interval`, default 1800s) |
+| How soon after a reset? | On the next successful scan, normally within one tick (`install-timer --interval`, default 5 minutes) |
 | At boot / login? | The first tick runs immediately — `RunAtLoad` (launchd), `OnBootSec=60` (systemd), an `@reboot` line (cron). Windows' scheduled task has no logon trigger and lands within one interval instead |
 | Several windows resetting in one tick? | One grouped notification, never one per window |
-| Repeat notifications for the same reset? | Impossible — `detect` is a state machine, and the reading it stores after firing is under the `min_used_pct` gate |
+| Notification delivery failed? | The detected event stays on disk and is retried on a later tick, even if usage has already risen |
 | Feature inert without a timer? | Yes. With no timer installed, `reset_notify` makes no extra `list --json` calls and sends nothing |
 | A reset noticed days late (timer down, collection failing, stale agy cache)? | Still reported once, but each line says how long ago it reset: `reset 2d 9h ago` on schedule (dated by `prev.reset_time`), `reset within the last 30m` off schedule (bounded by `prev.seen_at`), omitted when `seen_at` is missing |
 
