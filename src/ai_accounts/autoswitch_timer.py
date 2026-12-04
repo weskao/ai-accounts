@@ -44,10 +44,8 @@ from . import (
 from . import autoswitch as aw
 
 LABEL = "com.ai_accounts.autoswitch"
-# The OS wakes the job every `timer_interval_min`, but a tick is cheap unless something is due:
-# the heavy work (provider probes, token refresh, voucher expiry) runs at most
-# every FULL_TICK_SEC, while the reset scan runs on every tick — so a reset
-# notification, scheduled or early, lands within one interval instead of 30 min.
+# Auto-switch and reset detection run on every scheduled tick. Token refresh
+# and voucher expiry checks keep their longer cadence.
 _INTERVAL_FIELD = config_schema.field("timer_interval_min")
 DEFAULT_INTERVAL_SEC = _INTERVAL_FIELD.default * 60
 FULL_TICK_SEC = 30 * 60  # 30 minutes
@@ -428,8 +426,9 @@ def run_once(
     inject its own to observe the call without driving real provider
     subprocesses).
 
-    ``enabled`` and ``token_refresh`` run only on a full tick (at most every
-    :data:`FULL_TICK_SEC`); ``reset_notify`` runs on every tick.
+    Auto-switch and reset detection run on every tick when enabled.
+    Token refresh and voucher expiry checks run only on a full tick
+    (at most every :data:`FULL_TICK_SEC`).
 
     A refresh tick alerts via :func:`ai_accounts.autoswitch.notify_once` only
     when the refresh output mentions a revoked refresh token — never for a
@@ -441,7 +440,7 @@ def run_once(
         # Stamped before the work, so a crashing provider cannot turn every
         # 5-minute tick into a full one.
         _write_last_full_tick(now)
-    if full and aw.config_flag("enabled"):  # fail closed: only a JSON `true` runs
+    if aw.config_flag("enabled"):  # fail closed: only a JSON `true` runs
         (check or _run_autoswitch_everywhere)()
     if full and aw.config_flag("token_refresh"):  # fail closed: same rule, own flag
         output = (refresh or _run_token_refresh_everywhere)()

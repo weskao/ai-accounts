@@ -922,36 +922,35 @@ class GateOrderingTests(_ConfigMixin, unittest.TestCase):
         self.assertEqual(order, ["enabled", "token_refresh", "reset_notify"])
 
 
-class CheapTickTests(_ConfigMixin, unittest.TestCase):
-    """The OS fires every DEFAULT_INTERVAL_SEC, but heavy work runs at most
-    every FULL_TICK_SEC — except the reset scan, which runs every tick."""
+class TimerCadenceTests(_ConfigMixin, unittest.TestCase):
+    """Switch and reset checks run on each tick, token refresh on full ticks."""
 
-    def _tick(self, now: int, check, collect) -> None:
-        with mock.patch.object(at.time, "time", return_value=now):
-            at.run_once(check=check, refresh=lambda: "", collect=collect)
-
-    def test_a_tick_between_full_ticks_skips_the_heavy_work(self) -> None:
-        aw.save_config({"enabled": True, "reset_notify": True})
-        check, collect = mock.Mock(), mock.Mock(return_value={})
-        self._tick(1_000_000, check, collect)
-        self._tick(1_000_000 + at.DEFAULT_INTERVAL_SEC, check, collect)
-        self.assertEqual((check.call_count, collect.call_count), (1, 2))
-        # one full cadence later (minus scheduler slack) it runs again
-        self._tick(1_000_000 + at.FULL_TICK_SEC - 30, check, collect)
-        self.assertEqual((check.call_count, collect.call_count), (2, 3))
+    def test_token_refresh_still_waits_for_a_full_tick(self) -> None:
+        aw.save_config({"enabled": False, "token_refresh": True})
+        refresh = mock.Mock(return_value="")
+        with mock.patch.object(at.time, "time", return_value=1_000_000) as clock:
+            at.run_once(refresh=refresh)
+            clock.return_value += at.DEFAULT_INTERVAL_SEC
+            at.run_once(refresh=refresh)
+            self.assertEqual(refresh.call_count, 1)
+            clock.return_value = 1_000_000 + at.FULL_TICK_SEC - 30
+            at.run_once(refresh=refresh)
+        self.assertEqual(refresh.call_count, 2)
 
     def test_an_early_reset_is_notified_on_the_next_short_tick(self) -> None:
         # Codex hands quota back before its deadline: no deadline passed, yet
         # the next 5-minute tick must notice, not the next 30-minute one.
-        aw.save_config({"enabled": True, "reset_notify": True})
+        aw.save_config({"enabled": False, "token_refresh": False, "reset_notify": True})
         win = at.quota_reset.WindowSnapshot
         before = {"codex": {"p1": {"hourly": win(100, 1_003_600), "weekly": win(100, 1_300_000)}}}
         after = {"codex": {"p1": {"hourly": win(0, 1_018_300), "weekly": win(0, 1_605_100)}}}
-        check = mock.Mock()
-        with mock.patch.object(at.quota_reset, "report") as report:
-            self._tick(1_000_000, check, lambda: before)
-            self._tick(1_000_300, check, lambda: after)
-        self.assertEqual(check.call_count, 1)  # account checks still wait for the full tick
+        with (
+            mock.patch.object(at.quota_reset, "report") as report,
+            mock.patch.object(at.time, "time", return_value=1_000_000) as clock,
+        ):
+            at.run_once(collect=lambda: before)
+            clock.return_value += at.DEFAULT_INTERVAL_SEC
+            at.run_once(collect=lambda: after)
         report.assert_called_once()
         events = report.call_args.args[0]
         self.assertEqual({e.window for e in events}, {"hourly", "weekly"})

@@ -330,6 +330,8 @@ column shows the duration beside each percentage. A dash means the value is unav
 The background timer watches both quota windows for every saved Codex profile.
 It also reports when a window with prior usage clears to 0% ahead of schedule.
 See [Quota-reset notifications](#quota-reset-notifications).
+When auto-switch is enabled, Codex checks the configured window on every
+scheduled tick as well as through its Stop hook.
 
 `codex-accounts switch` (including the picker) restarts an existing local shared
 Codex daemon after installing the selected credentials. This makes connected
@@ -1170,12 +1172,14 @@ with the repository, branch, short commit ID, and a clickable workflow URL.
 Repository secrets `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` must be
 configured before the alert can be delivered.
 
-`ai-accounts install-timer` registers only the OS timer, without the provider
-hooks, and takes `--interval <seconds>` (default: the `timer_interval_min` setting, 5 minutes). Most ticks are cheap: the
-provider probes and token refresh run at most every 30 minutes; a 5-minute
-tick runs only the reset scan (one `list --json` per watched provider).
+`ai-accounts install-timer` registers only the OS timer and takes
+`--interval <seconds>` (default: the `timer_interval_min` setting, 5 minutes).
+Each tick runs the enabled auto-switch and quota-reset checks across supported
+providers. Auto-switch checks spare accounts only after the active account
+reaches the configured threshold. Token refresh and voucher expiry checks
+run at most every 30 minutes.
 Upgrading from the old 1800-second default? Re-run `install-timer` once.
-`timer_interval_min` (`ai-accounts config`, "Reset check interval" under Notifications) sets how often the timer
+`timer_interval_min` (`ai-accounts config`, "Quota check interval" under Notifications) sets how often the timer
 wakes: numbers only, default 5, minimum 1, maximum 60. Changing it re-registers an
 already-installed timer by itself; with no timer installed it only saves the value.
 A passed `--interval` overrides the setting for that install only.

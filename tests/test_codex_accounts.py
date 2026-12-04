@@ -25,8 +25,8 @@ from unittest import mock
 
 import pytest
 
+from ai_accounts import autoswitch_timer, profile_secrets, quota_reset, usage_format
 from ai_accounts import codex_accounts as ca
-from ai_accounts import profile_secrets, quota_reset, usage_format
 from ai_accounts.providers import PROVIDERS
 
 
@@ -2573,6 +2573,48 @@ class AutoswitchCommandTests(_CodexHomeMixin):
         self.assertEqual(rc, 0)
         saved_login = json.loads((self.home / "auth.json").read_text(encoding="utf-8"))
         self.assertEqual(saved_login["tokens"]["account_id"], "acct-b")
+
+    def test_scheduled_switch_uses_the_next_tick_after_quota_runs_out(self):
+        self._enable_autoswitch(
+            switch_when_used_pct=100,
+            switch_window="either",
+            token_refresh=False,
+            reset_notify=False,
+            reset_expiry_notify=False,
+        )
+        self.write_auth(_auth_payload("acct-a", "alpha@example.com"))
+        self.write_profile("alpha", _auth_payload("acct-a", "alpha@example.com"))
+        self.write_profile("beta", _auth_payload("acct-b", "beta@example.com"))
+        self.mark_current("alpha")
+        auth_path = self.home / "auth.json"
+        now = int(time.time())
+        active_used = 99
+
+        def fetch(auth):
+            return usage_format.UsageSnapshot(
+                hourly=usage_format.UsageWindow(
+                    percentage=active_used if _probed(auth) == "alpha" else 0,
+                    reset_time=None,
+                    window_minutes=300,
+                ),
+                weekly=usage_format.UsageWindow(5, None, 10_080),
+                refreshed_at=now,
+                error=None,
+            )
+
+        with (
+            mock.patch.object(usage_format, "fetch_usage", side_effect=fetch),
+            mock.patch.object(ca, "have", return_value=False),
+        ):
+            with mock.patch.object(time, "time", return_value=now):
+                self.run_quiet(autoswitch_timer.run_once, ca.cmd_autoswitch)
+            self.assertEqual(_probed(json.loads(auth_path.read_text(encoding="utf-8"))), "alpha")
+
+            active_used = 100
+            with mock.patch.object(time, "time", return_value=now + 5 * 60):
+                self.run_quiet(autoswitch_timer.run_once, ca.cmd_autoswitch)
+
+        self.assertEqual(_probed(json.loads(auth_path.read_text(encoding="utf-8"))), "beta")
 
     def test_candidates_are_probed_via_their_own_file_never_the_live_auth(self):
         # Given: two profiles, both at/above the switch threshold (no qualifying candidate)
