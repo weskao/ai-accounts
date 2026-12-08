@@ -1941,13 +1941,17 @@ class SwitchDaemonTests(_CodexHomeMixin):
     def test_switch_restarts_running_daemon_after_installing_target_auth(self):
         commands = []
 
-        def run(command, **kwargs):
+        def run(command, *, timeout=None, **kwargs):
             commands.append(command)
             if command == ["codex", "app-server", "daemon", "restart"]:
                 self.assertEqual(
                     json.loads((self.home / "auth.json").read_text(encoding="utf-8"))
                     ["tokens"]["account_id"], "acct-new",
                 )
+                # A busy Codex may take the full configured shutdown grace
+                # (up to 300 seconds), then another 30 seconds to be ready.
+                if timeout is not None and timeout <= 330:
+                    raise subprocess.TimeoutExpired(command, timeout)
                 return subprocess.CompletedProcess(command, 0, '{"status":"restarted"}', "")
             if command == ["codex", "app-server", "daemon", "version"]:
                 return subprocess.CompletedProcess(command, 0, '{"status":"running"}', "")
@@ -1962,13 +1966,13 @@ class SwitchDaemonTests(_CodexHomeMixin):
         self.assertIn("Switched Codex profile to", out)
 
     def test_switch_does_not_report_success_when_daemon_cannot_reload(self):
-        for response in (
-            subprocess.CompletedProcess([], 1, "", "restart failed"),
-            subprocess.CompletedProcess([], 0, "invalid json", ""),
-            subprocess.CompletedProcess([], 0, '{"status":"notRunning"}', ""),
-            subprocess.TimeoutExpired("codex", 30),
+        for response, detail in (
+            (subprocess.CompletedProcess([], 1, "", "private daemon log"), "exit code 1"),
+            (subprocess.CompletedProcess([], 0, "invalid json", ""), "invalid response"),
+            (subprocess.CompletedProcess([], 0, '{"status":"notRunning"}', ""), "did not confirm"),
+            (subprocess.TimeoutExpired("codex", 30), "timed out"),
         ):
-            with self.subTest(response=type(response).__name__), \
+            with self.subTest(detail=detail), \
                     mock.patch.object(ca, "have", return_value=True), \
                     mock.patch.object(ca.subprocess, "run", side_effect=[
                         subprocess.CompletedProcess([], 0, '{"status":"running"}', ""),
@@ -1976,9 +1980,12 @@ class SwitchDaemonTests(_CodexHomeMixin):
                     ]):
                 rc, out, err = self.run_capture(ca.cmd_switch, "target")
 
-            self.assertEqual(rc, 1)
-            self.assertNotIn("Switched Codex profile to", out)
-            self.assertIn("codex app-server daemon restart", err)
+                self.assertEqual(rc, 1)
+                self.assertNotIn("Switched Codex profile to", out)
+                self.assertIn("Credentials were saved", err)
+                self.assertIn(detail, err)
+                self.assertNotIn("private daemon log", err)
+                self.assertIn("codex app-server daemon restart", err)
 
     def test_background_switch_never_restarts_running_daemon(self):
         commands = []

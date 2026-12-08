@@ -248,6 +248,7 @@ the exit code never changes. Turn it off with
 | `<command> update` / `<command> --update` | Update ai-accounts to the latest release (same for every command below; no prompts) |
 | `ai-accounts migrate [status \| --dry-run]` | Migrate local data and repair hooks/timer (runs automatically after an upgrade) |
 | `codex-accounts` | Manage Codex profiles, show quota, and get scheduled and early reset notices |
+| `codex-accounts switch [<name>]` | Switch profiles and wait for the shared Codex daemon to reload |
 | `claude-accounts` | Manage Claude Code profiles and quota usage |
 | `agy-accounts` | Manage Antigravity profiles and quota usage |
 | `grok-accounts` | Manage Grok Build OAuth profiles |
@@ -336,9 +337,12 @@ scheduled tick as well as through its Stop hook.
 `codex-accounts switch` (including the picker) restarts an existing local shared
 Codex daemon after installing the selected credentials. This makes connected
 Codex clients load the new account; running work may be interrupted while clients
-reconnect. A daemon restart failure returns a nonzero exit code with a recovery
-command instead of reporting a successful switch. No daemon is started when none
-exists; older Codex and standalone sessions must be reopened to use the account.
+reconnect. A busy daemon can take several minutes to finish restarting while
+Codex waits for its lifecycle lock, shuts down the old process, and checks
+that the replacement is ready. If the reload fails, the credentials stay saved
+and the command exits nonzero with the failed step and a recovery command.
+No daemon is started when none exists; older Codex and standalone sessions
+must be reopened to use the account.
 `CODEX_AUTH_JSON` must point to `$CODEX_HOME/auth.json` when using a shared daemon.
 Background `autoswitch` keeps its existing restart policy and never restarts the
 shared daemon. `save` stores the current login; use `switch <profile_name>` to

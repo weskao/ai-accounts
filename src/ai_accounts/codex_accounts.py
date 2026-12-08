@@ -1136,18 +1136,31 @@ def _restart_codex_daemon() -> bool:
         log_red("❌ CODEX_AUTH_JSON must point to CODEX_HOME/auth.json for the Codex daemon.")
         return False
     command = ["codex", "app-server", "daemon"]
-    try:
-        probe = subprocess.run(command + ["version"], capture_output=True, text=True, timeout=10)
-        if probe.returncode != 0 or json.loads(probe.stdout).get("status") != "running":
-            raise ValueError("daemon is not ready")
-        print(f"{DIM}   Restarting the shared Codex daemon to load this account…{RESET}")
-        restarted = subprocess.run(command + ["restart"], capture_output=True, text=True, timeout=30)
-        if restarted.returncode != 0 or json.loads(restarted.stdout).get("status") != "restarted":
-            raise ValueError("daemon did not restart")
-    except (OSError, subprocess.TimeoutExpired, ValueError, TypeError, AttributeError):
+    # Codex can wait 375s for its lifecycle lock, then spend up to 300s
+    # draining the old server before launching and probing its replacement.
+    for action, expected, timeout in (("version", "running", 10), ("restart", "restarted", 780)):
+        if action == "restart":
+            print(f"{DIM}   Restarting the shared Codex daemon to load this account…{RESET}", flush=True)
+        try:
+            result = subprocess.run(
+                command + [action], capture_output=True, encoding="utf-8", timeout=timeout
+            )
+            if result.returncode:
+                detail = f"exit code {result.returncode}"
+            else:
+                response = json.loads(result.stdout)
+                if isinstance(response, dict) and response.get("status") == expected:
+                    continue
+                detail = f"response did not confirm status '{expected}'"
+        except subprocess.TimeoutExpired:
+            detail = f"timed out after {timeout}s"
+        except OSError:
+            detail = "could not run Codex"
+        except ValueError:
+            detail = "invalid response"
         log_red(
-            "❌ Credentials were saved, but the Codex daemon could not reload them. "
-            "Run: codex app-server daemon restart"
+            f"❌ Credentials were saved, but the Codex daemon could not reload them "
+            f"(daemon {action}: {detail}). Run: codex app-server daemon restart"
         )
         return False
     return True
