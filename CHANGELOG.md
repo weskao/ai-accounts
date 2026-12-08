@@ -1,3 +1,13 @@
+## [0.35.0] - 2026-12-08
+
+### 🚀 Features
+
+- **quota:** Improve reset detection
+
+### 🐛 Bug Fixes
+
+- **autoswitch:** Check quota on each timer tick
+- **codex:** Handle slow daemon restarts
 ## [0.34.1] - 2026-12-03
 
 ### 🐛 Bug Fixes
