@@ -1,3 +1,8 @@
+## [0.35.1] - 2026-12-09
+
+### 🐛 Bug Fixes
+
+- **codex:** Reload shared daemon on autoswitch
 ## [0.35.0] - 2026-12-08
 
 ### 🚀 Features
