@@ -300,13 +300,19 @@ def main(argv: list[str] | None = None) -> int:
     u.extend_background_path()
     os.environ[migrations.BACKGROUND_ENV] = "1"  # the child migrates data only, never repairs
     try:
-        _ = subprocess.run(
-            [sys.executable, "-m", _MODULES[args[1]], "autoswitch"],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
-        )
+        cmd = [sys.executable, "-m", _MODULES[args[1]], "autoswitch"]
+        streams = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if args[1] == "codex":
+            # Let the Stop hook return so the daemon can drain before restarting.
+            if u.IS_WINDOWS:
+                _ = subprocess.Popen(
+                    cmd, **streams,
+                    creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
+                )
+            else:
+                _ = subprocess.Popen(cmd, **streams, start_new_session=True)
+        else:
+            _ = subprocess.run(cmd, **streams, check=False)
     except OSError:
         pass
     # All three CLI hook protocols require a JSON object; never disrupt an

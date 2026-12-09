@@ -249,6 +249,7 @@ the exit code never changes. Turn it off with
 | `ai-accounts migrate [status \| --dry-run]` | Migrate local data and repair hooks/timer (runs automatically after an upgrade) |
 | `codex-accounts` | Manage Codex profiles, show quota, and get scheduled and early reset notices |
 | `codex-accounts switch [<name>]` | Switch profiles and wait for the shared Codex daemon to reload |
+| `codex-accounts autoswitch` | Switch when the quota threshold is reached and reload the shared Codex daemon |
 | `claude-accounts` | Manage Claude Code profiles and quota usage |
 | `agy-accounts` | Manage Antigravity profiles and quota usage |
 | `grok-accounts` | Manage Grok Build OAuth profiles |
@@ -334,19 +335,21 @@ See [Quota-reset notifications](#quota-reset-notifications).
 When auto-switch is enabled, Codex checks the configured window on every
 scheduled tick as well as through its Stop hook.
 
-`codex-accounts switch` (including the picker) restarts an existing local shared
-Codex daemon after installing the selected credentials. This makes connected
-Codex clients load the new account; running work may be interrupted while clients
-reconnect. A busy daemon can take several minutes to finish restarting while
+`codex-accounts switch` (including the picker) and `codex-accounts autoswitch`
+restart an existing local shared Codex daemon after installing the selected
+credentials. Connected Codex clients load the new account when they reconnect,
+which may interrupt running work. A busy daemon can take several minutes to restart while
 Codex waits for its lifecycle lock, shuts down the old process, and checks
-that the replacement is ready. If the reload fails, the credentials stay saved
-and the command exits nonzero with the failed step and a recovery command.
+that the replacement is ready. If the reload fails, the credentials stay saved.
+Manual switches exit nonzero, and both commands report the failed step and a
+recovery command.
 No daemon is started when none exists; older Codex and standalone sessions
 must be reopened to use the account.
 `CODEX_AUTH_JSON` must point to `$CODEX_HOME/auth.json` when using a shared daemon.
-Background `autoswitch` keeps its existing restart policy and never restarts the
-shared daemon. `save` stores the current login; use `switch <profile_name>` to
-apply it to a running shared daemon.
+Scheduled auto-switches also reload the daemon. The Codex Stop hook runs its
+auto-switch check in the background so the hook can finish before the daemon
+drains. `save` stores the current login. Use `switch <profile_name>` to apply it
+to a running shared daemon.
 Auto-switch checks the current Codex login's quota with its live credentials,
 including after Codex rotates its token. Spare profiles are checked with their
 own saved credentials.

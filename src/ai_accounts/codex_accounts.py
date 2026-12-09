@@ -957,7 +957,7 @@ def _save_profile_auth(name: str, auth_text: str, *, login_switch: bool = False)
         log_red(f"❌ Could not save Codex profile: {exc}")
         return 1
 
-    if login_switch and not _restart_codex_daemon():
+    if login_switch and _restart_codex_daemon() is False:
         return 1
 
     success_panel(
@@ -1126,12 +1126,14 @@ def cmd_list(*, fetch_usage: bool = True, only_active: bool = False, json_output
     return 0
 
 
-def _restart_codex_daemon() -> bool:
+def _restart_codex_daemon(*, standalone_hint: bool = True) -> bool | None:
+    """Reload the shared daemon, or return None for standalone Codex."""
     # Old Codex and standalone sessions have no shared daemon to reload.
     socket = _codex_home() / "app-server-control" / "app-server-control.sock"
     if not socket.exists():
-        print(f"{DIM}   Restart existing standalone Codex sessions to use this account.{RESET}")
-        return True
+        if standalone_hint:
+            print(f"{DIM}   Restart existing standalone Codex sessions to use this account.{RESET}")
+        return None
     if not _is_default_auth(_auth_file()):
         log_red("❌ CODEX_AUTH_JSON must point to CODEX_HOME/auth.json for the Codex daemon.")
         return False
@@ -1229,7 +1231,7 @@ def cmd_switch(name: str, *, restart_daemon: bool = True) -> int:
         log_red(f"❌ Could not switch Codex account: {exc}")
         return 1
 
-    if restart_daemon and not _restart_codex_daemon():
+    if restart_daemon and _restart_codex_daemon() is False:
         return 1
 
     ok("Switched Codex profile to", name)
@@ -1293,7 +1295,7 @@ def _autoswitch_probe(name: str, auth: dict | None = None) -> usage_format.Usage
 
 
 def _autoswitch_switch(name: str) -> bool:
-    """Activate *name* via the existing switch command — no duplicated logic."""
+    """Activate *name* before the engine attempts the post-switch reload."""
     return cmd_switch(name, restart_daemon=False) == 0
 
 
@@ -1353,17 +1355,22 @@ def cmd_autoswitch() -> int:
         # Codex can rotate the live token before the saved profile is updated.
         return _autoswitch_probe(name, active_auth if name == active else None)
 
+    def restart() -> bool:
+        reloaded = _restart_codex_daemon(standalone_hint=False)
+        if reloaded is not None:
+            return reloaded
+        resume = autoswitch.build_restart(
+            "codex", _autoswitch_resume, interactive=sys.stdout.isatty()
+        )
+        return resume() if resume is not None else False
+
     outcome = autoswitch.run_autoswitch(
         "codex",
         profiles,
         active,
         probe,
         _autoswitch_switch,
-        # SAFETY: no terminal, no restart — build_restart hands back None for a
-        # non-interactive run, so an unattended timer poll spawns nothing.
-        autoswitch.build_restart(
-            "codex", _autoswitch_resume, interactive=sys.stdout.isatty()
-        ),
+        restart,
     )
     _render_autoswitch(outcome)
     return 1 if outcome.reason == "switch_failed" else 0

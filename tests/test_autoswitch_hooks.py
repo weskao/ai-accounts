@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -193,6 +194,36 @@ class HookConfigTests(unittest.TestCase):
 
 
 class HookRunnerTests(unittest.TestCase):
+    def test_codex_hook_returns_before_its_autoswitch_worker_finishes(self) -> None:
+        with tempfile.TemporaryDirectory() as home:
+            worker = Path(home) / "fake_codex_autoswitch.py"
+            worker.write_text(
+                "from pathlib import Path\n"
+                "import time\n"
+                "deadline = time.monotonic() + 3\n"
+                "while not Path('hook-returned').exists() and time.monotonic() < deadline:\n"
+                "    time.sleep(0.02)\n"
+                "Path('result.tmp').write_text(str(Path('hook-returned').exists()), encoding='utf-8')\n"
+                "Path('result.tmp').rename('result')\n",
+                encoding="utf-8",
+            )
+            result = subprocess.run(
+                [sys.executable, "-c",
+                 "from ai_accounts import autoswitch_hooks as hooks; "
+                 "hooks._MODULES['codex'] = 'fake_codex_autoswitch'; "
+                 "raise SystemExit(hooks.main(['run', 'codex']))"],
+                cwd=home, capture_output=True, encoding="utf-8", timeout=15,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, "{}\n")
+            (Path(home) / "hook-returned").touch()
+            receipt = Path(home) / "result"
+            deadline = time.monotonic() + 5
+            while not receipt.exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertTrue(receipt.exists(), "auto-switch worker did not finish")
+            self.assertEqual(receipt.read_text(encoding="utf-8"), "True")
+
     @unittest.skipIf(os.name == "nt", "POSIX hook PATH")
     def test_agy_hook_finds_the_cli_with_a_minimal_path(self) -> None:
         with tempfile.TemporaryDirectory() as home:

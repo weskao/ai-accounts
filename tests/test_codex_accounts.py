@@ -1963,6 +1963,7 @@ class SwitchDaemonTests(_CodexHomeMixin):
 
         self.assertEqual(rc, 0)
         self.assertIn(["codex", "app-server", "daemon", "restart"], commands)
+        self.assertIn("Restarting the shared Codex daemon to load this account…", out)
         self.assertIn("Switched Codex profile to", out)
 
     def test_switch_does_not_report_success_when_daemon_cannot_reload(self):
@@ -1986,20 +1987,6 @@ class SwitchDaemonTests(_CodexHomeMixin):
                 self.assertIn(detail, err)
                 self.assertNotIn("private daemon log", err)
                 self.assertIn("codex app-server daemon restart", err)
-
-    def test_background_switch_never_restarts_running_daemon(self):
-        commands = []
-
-        def run(command, **kwargs):
-            commands.append(command)
-            return subprocess.CompletedProcess(command, 0, "Logged in using ChatGPT", "")
-
-        with mock.patch.object(ca, "have", return_value=True), \
-                mock.patch.object(ca.subprocess, "run", side_effect=run):
-            switched = ca._autoswitch_switch("target")
-
-        self.assertTrue(switched)
-        self.assertFalse(any("daemon" in command for command in commands))
 
     @mock.patch.object(ca.platform, "system", new=lambda: "Darwin")
     def test_switch_refuses_to_restart_when_keychain_keeps_old_account(self):
@@ -2753,6 +2740,33 @@ class AutoswitchCommandTests(_CodexHomeMixin):
 
     def _fetch_alpha_exhausted(self, path):
         return self._snapshot(95 if _probed(path) == "alpha" else 10)
+
+    def test_an_unattended_switch_restarts_the_shared_daemon(self):
+        self._given_a_switch_is_due()
+        socket = self.home / "app-server-control" / "app-server-control.sock"
+        socket.parent.mkdir()
+        socket.touch()
+
+        def run(command, **kwargs):
+            if command == ["codex", "app-server", "daemon", "version"]:
+                return subprocess.CompletedProcess(command, 0, '{"status":"running"}', "")
+            if command == ["codex", "app-server", "daemon", "restart"]:
+                self.assertEqual(
+                    json.loads((self.home / "auth.json").read_text(encoding="utf-8"))
+                    ["tokens"]["account_id"], "acct-b",
+                )
+                return subprocess.CompletedProcess(command, 0, '{"status":"restarted"}', "")
+            return subprocess.CompletedProcess(command, 0, "Logged in using ChatGPT", "")
+
+        with mock.patch.object(ca.usage_format, "fetch_usage", side_effect=self._fetch_alpha_exhausted), \
+                mock.patch.object(ca, "have", return_value=True), \
+                mock.patch.object(ca.subprocess, "run", side_effect=run):
+            rc, out, err = self.run_capture(ca.cmd_autoswitch)
+
+        self.assertEqual(rc, 0)
+        self.assertIn("Restarting the shared Codex daemon to load this account…", out)
+        self.assertIn("Auto-switched Codex account", out)
+        self.assertNotIn("restart your session", out + err)
 
     def test_an_interactive_switch_resumes_the_last_session_in_a_new_process(self):
         # Given: a switch is due and the command is attached to a terminal
