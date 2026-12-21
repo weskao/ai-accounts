@@ -1214,12 +1214,16 @@ def _refresh_one_profile(name: str, *, show_summary: bool = True) -> tuple[int, 
     # longer match the live one, skipping the sync and stranding the live
     # session on a token the endpoint just invalidated.
     synced_active = _active_profile() == profile_file
-    # Keep the exact live generation we are about to refresh: Claude Code may
-    # rotate its tokens concurrently while the network request is in flight.
-    live_before = _read_active_oauth() if synced_active else None
-    # The live session is never staler than the saved copy, whose refresh
-    # token Claude Code may already have rotated away.
-    oauth = live_before or _read_profile_oauth(profile_file)
+    if synced_active:
+        # Claude Code renews its own live login. Rotating it from here kills the
+        # token every running session holds ("OAuth token revoked · Please run
+        # /login"), and strands the keychain outright when the write-back fails
+        # (launchd job, keychain ACL). Only copy the live token into the profile.
+        _fold_active_into_profile(profile_file)
+        if show_summary:
+            ok("Synced active Claude profile (Claude Code renews it itself)", name)
+        return 0, None
+    oauth = _read_profile_oauth(profile_file)
     if oauth is None:
         log_red(f"❌ Profile is unreadable: {name}")
         return 1, "revoked"
@@ -1227,35 +1231,13 @@ def _refresh_one_profile(name: str, *, show_summary: bool = True) -> tuple[int, 
     if new_oauth is None:
         return 1, kind
 
-    if synced_active and _read_active_oauth() != live_before:
-        # A live CLI refresh or login happened while we contacted the OAuth
-        # endpoint. Never write our possibly stale result over that generation.
-        log_yellow("⚠️  Claude Code changed its login during refresh; retry later.")
-        return 1, "transient"
-
-    # Persist the newly rotated token so it cannot be lost even if a keychain
-    # write is unavailable. A failed live write is an explicit error.
     _write_profile(profile_file, new_oauth)
-    if synced_active:
-        try:
-            _write_active_oauth(new_oauth, require_keychain_sync=True)
-            _set_current_profile(profile_file)
-        except OSError as exc:
-            log_red(f"❌ Could not update the active Claude login: {exc}")
-            return 1, "transient"
-
     if show_summary:
-        details = (
-            ("(same account is active — live credentials updated too)",)
-            if synced_active
-            else ()
-        )
         success_panel(
             "Refreshed Claude profile",
             name,
             _claims_lines(_read_claims(profile_file)),
             title=f"Profile: {name}",
-            details=details,
         )
     return 0, None
 

@@ -1011,19 +1011,17 @@ class RefreshTests(_HomeMixin):
         assert active is not None
         self.assertEqual(active["accessToken"], "rotated")
 
-    def test_refresh_named_active_profile_with_rotated_refresh_token_updates_live(self) -> None:
-        # The endpoint rotates the refresh token, so the old live one dies; if the
-        # live stores are not updated, Claude Code's session needs a re-login.
+    def test_refresh_all_never_rotates_the_live_claude_code_login(self) -> None:
+        # Rotating the live login revokes the token every running Claude Code
+        # session holds, and a failed keychain write-back strands it entirely.
         oauth = _oauth(access="old", refresh="rt-1")
         profile = self.write_profile("work", oauth)
         self.set_active(oauth)
         self.mark_current("work")
-        refreshed = {"access_token": "rotated", "refresh_token": "rt-2", "expires_in": 3600}
-        with mock.patch.object(ca, "_oauth_refresh", return_value=(refreshed, None)):
+        with mock.patch.object(ca, "_oauth_refresh") as refresh:
             self.assertEqual(self.quiet(ca.cmd_refresh, "--all"), 0)
-        active = self.active_oauth()
-        assert active is not None
-        self.assertEqual(active["refreshToken"], "rt-2")
+        refresh.assert_not_called()
+        self.assertEqual(self.active_oauth()["refreshToken"], "rt-1")
         self.assertEqual(ca._active_profile(), profile)
 
     def _saved_with_identity(self, email: str) -> Path:
@@ -1032,7 +1030,7 @@ class RefreshTests(_HomeMixin):
         self.mark_current("work")
         return profile
 
-    def test_refresh_after_claude_code_rotated_the_live_token_uses_the_live_one(self) -> None:
+    def test_refresh_after_claude_code_rotated_the_live_token_syncs_the_live_one(self) -> None:
         # Claude Code rotated the token after `save`: the saved copy is spent, so
         # the fingerprint no longer matches. The account email still does.
         profile = self._saved_with_identity("user@example.com")
@@ -1040,17 +1038,11 @@ class RefreshTests(_HomeMixin):
             json.dumps({"oauthAccount": {"emailAddress": "user@example.com"}}), encoding="utf-8"
         )
         self.set_active(_oauth(access="live", refresh="rt-live"))
-        used: list[str] = []
-
-        def refresh(token: str):
-            used.append(token)
-            return {"access_token": "rotated", "refresh_token": "rt-2", "expires_in": 3600}, None
-
-        with mock.patch.object(ca, "_oauth_refresh", side_effect=refresh):
+        with mock.patch.object(ca, "_oauth_refresh") as refresh:
             self.assertEqual(self.quiet(ca.cmd_refresh, "--all"), 0)
-        self.assertEqual(used, ["rt-live"])
-        self.assertEqual(self.active_oauth()["refreshToken"], "rt-2")
-        self.assertEqual(ca._read_profile_oauth(profile)["refreshToken"], "rt-2")
+        refresh.assert_not_called()
+        self.assertEqual(self.active_oauth()["refreshToken"], "rt-live")
+        self.assertEqual(ca._read_profile_oauth(profile)["refreshToken"], "rt-live")
 
     def test_refresh_never_overwrites_live_creds_of_a_different_account(self) -> None:
         self._saved_with_identity("user@example.com")
@@ -1063,24 +1055,6 @@ class RefreshTests(_HomeMixin):
             self.assertEqual(self.quiet(ca.cmd_refresh, "--all"), 0)
         self.assertIsNone(ca._active_profile())
         self.assertEqual(self.active_oauth()["refreshToken"], "rt-live")
-
-    def test_refresh_all_refuses_to_overwrite_a_concurrent_cli_rotation(self) -> None:
-        original = _oauth(access="old", refresh="rt-old")
-        newer = _oauth(access="newer-cli-token", refresh="rt-from-cli")
-        profile = self.write_profile("work", original)
-        self.set_active(original)
-        self.mark_current("work")
-
-        def refresh(token: str):
-            self.assertEqual(token, "rt-old")
-            self.set_active(newer)  # Claude Code refreshed while the HTTP call ran
-            return {"access_token": "stale-response", "refresh_token": "rt-stale", "expires_in": 3600}, None
-
-        with mock.patch.object(ca, "_oauth_refresh", side_effect=refresh):
-            self.assertEqual(self.quiet(ca.cmd_refresh, "--all"), 1)
-
-        self.assertEqual(self.active_oauth()["refreshToken"], "rt-from-cli")
-        self.assertEqual(ca._read_profile_oauth(profile)["refreshToken"], "rt-old")
 
     def test_refresh_active_refuses_to_overwrite_a_concurrent_cli_rotation(self) -> None:
         original = _oauth(access="old", refresh="rt-old")
