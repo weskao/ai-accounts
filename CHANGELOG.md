@@ -1,3 +1,8 @@
+## [0.35.2] - 2026-12-21
+
+### 🐛 Bug Fixes
+
+- **claude:** Preserve live login during refresh
 ## [0.35.1] - 2026-12-09
 
 ### 🐛 Bug Fixes
