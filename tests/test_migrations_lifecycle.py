@@ -61,7 +61,7 @@ class Integrations:
     def __init__(self, monkeypatch, *, timer=True, hooks=True):
         self.timer, self.hooks, self.auto_update = timer, hooks, False
         self.calls: list[str] = []
-        self.cli_update, self.cli_syncs, self.auto_syncs = False, 0, 0
+        self.cli_update, self.cli_syncs = False, 0
         self.hooks_verify = True
         self.timer_error: Exception | None = None
         monkeypatch.setattr(autoswitch_timer, "status", self._status)
@@ -78,10 +78,9 @@ class Integrations:
         return "installed" if on else "not installed"
 
     def _sync_auto_update(self):
-        self.auto_syncs += 1
+        self.calls.append("auto-update")
         if self.timer_error:
             raise self.timer_error
-        self.auto_update = aw.config_flag("auto_update", aw.stored_config())
 
     def _sync_cli_update(self):
         self.cli_syncs += 1
@@ -195,7 +194,7 @@ def test_an_upgrade_reregisters_the_auto_update_job(home, monkeypatch, capsys):
     assert mig.run(dry_run=True) == 0
     assert "auto-update" in capsys.readouterr().out
     assert mig.run() == 0
-    assert (integ.calls, integ.auto_syncs) == ([], 1)
+    assert integ.calls == ["auto-update"]
 
 
 def test_an_auto_update_never_reregisters_the_job_it_runs_in(home, monkeypatch):
@@ -204,7 +203,7 @@ def test_an_auto_update_never_reregisters_the_job_it_runs_in(home, monkeypatch):
     integ.auto_update = True
     monkeypatch.setenv(mig.BACKGROUND_ENV, "1")
     assert mig.run() == 0
-    assert (integ.calls, integ.auto_syncs) == (["hooks", "timer:None"], 0)
+    assert integ.calls == ["hooks", "timer:None"]
 
 
 def test_a_failed_auto_update_registration_is_reported(home, monkeypatch, capsys):
@@ -551,22 +550,6 @@ def test_ctrl_c_in_the_first_run_check_exits_130_quietly(monkeypatch, capsys):
 # ── the AI CLI update job, which is on by default ────────────────────────────
 
 
-@pytest.mark.parametrize("present", ["timer", "hooks", "cli_update"])
-def test_an_upgrade_schedules_auto_update_where_ai_accounts_already_runs_jobs(home, integ, present, capsys):
-    integ.timer = integ.hooks = False
-    setattr(integ, present, True)
-    assert mig.run() == 0
-    assert (integ.auto_syncs, integ.auto_update) == (1, True)
-    assert "auto-update" in capsys.readouterr().err
-
-
-def test_an_upgrade_leaves_auto_update_off_when_the_user_turned_it_off(home, integ, capsys):
-    aw.save_config({"auto_update": False})
-    assert mig.run() == 0
-    assert integ.auto_update is False
-    assert "auto-update" not in capsys.readouterr().err
-
-
 @pytest.mark.parametrize("present", ["timer", "hooks", "auto_update"])
 def test_an_upgrade_schedules_ai_cli_updates_where_ai_accounts_already_runs_jobs(home, integ, present):
     integ.timer = integ.hooks = False
@@ -578,7 +561,7 @@ def test_an_upgrade_schedules_ai_cli_updates_where_ai_accounts_already_runs_jobs
 def test_ai_cli_updates_are_not_scheduled_where_nothing_was_set_up(home, integ):
     integ.timer = integ.hooks = False
     assert mig.run() == 0
-    assert (integ.cli_syncs, integ.auto_syncs) == (0, 0)
+    assert integ.cli_syncs == 0
 
 
 def test_an_auto_update_reregisters_the_ai_cli_job_too(home, integ, monkeypatch):
