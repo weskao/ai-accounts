@@ -87,6 +87,8 @@ Update, or uninstall:
 
 ```sh
 ai-accounts update          # install the newest release tag (no prompts)
+ai-accounts config set auto_update true    # or let it update itself, see "Automatic updates"
+ai-accounts config set auto_update false   # before uninstalling: removes its scheduled job
 uv tool uninstall ai-accounts
 ```
 
@@ -115,6 +117,41 @@ interactive *Update now*), the updater launches the **newly installed**
 `ai-accounts migrate`, which migrates local data and then repairs and verifies
 the hooks and OS timer — see "Upgrades and data migration" below. No separate
 manual step is required, also when you skip several releases.
+
+### Automatic updates
+
+Off by default. Turn it on in `ai-accounts config` ("Automatic updates" and
+"Check frequency" under General), or with:
+
+```sh
+ai-accounts config set auto_update true
+ai-accounts config set auto_update_interval 30m   # 1m 5m 15m 30m 1h 3h 6h 12h 1d (default 1h)
+```
+
+This registers a scheduled job of its own (`com.ai_accounts.autoupdate`),
+independent of the auto-switch timer; turning it off removes the job.
+
+- **Missed checks do not pile up.** The job runs at login/boot and looks at when
+  the last check succeeded: after two hours powered off, a 30-minute frequency
+  still means one check and at most one update. Without network nothing is
+  counted, and it tries again within 15 minutes (or sooner, at a shorter
+  frequency). Windows has no boot trigger, so there the first check comes
+  within 15 minutes of logging in.
+- **Notifications** use the `notify` setting (desktop, Telegram or none): one when
+  a release was installed, one when it was installed but `ai-accounts migrate`
+  still has to finish, and one per release that failed. A failed release is
+  retried at most once an hour without repeating the message. Finding nothing new is only logged.
+- **Log:** `~/.ai-accounts/auto-update.log`, including the installer's own output;
+  past 512 KB it moves to `auto-update.log.1`, replacing the previous one.
+- **Never a downgrade.** Only a newer release is installed, and not one you
+  dismissed with *Skip until next version*. A local checkout, or an install not
+  managed by `uv tool` or `pipx`, is left alone.
+- The auto-switch timer skips its ticks while an update is being installed, so
+  no token refresh is cut off halfway.
+
+`ai-accounts doctor` shows whether it is on and its job is registered. Only
+ai-accounts itself is updated, never the vendor CLIs. On Windows the install
+finishes in the background, so its result is reported by the next run.
 
 ### Upgrades and data migration
 
@@ -184,7 +221,8 @@ setup` takes them over on purpose. Diagnostic commands (`migrate`, `doctor`,
 
 **Repair never enables anything you did not set up.** Hooks are re-installed
 only if at least one ai-accounts Stop hook exists, and the timer only if it is
-registered: after `ai-accounts uninstall-timer` it stays off. Existing unrelated
+registered: after `ai-accounts uninstall-timer` it stays off. The auto-update job
+follows the same rule. Existing unrelated
 hooks, every config flag and the timer interval are preserved. The hook
 installer manages Codex, Claude and Antigravity Stop hooks; the timer covers
 the rest. A missing vendor CLI (`claude`, `codex`, `grok`, …) is reported,
@@ -709,6 +747,7 @@ set up; it reports the gap instead:
   credential store itself
 - the auto-switch timer's install state — plus a note when a timer-only setting
   (`enabled`, `token_refresh`, `reset_notify`) is on but the timer is not installed
+- whether automatic updates are on, and that their scheduled job is registered
 - where saved-profile secrets currently live (see "Where your secrets live"
   below) — the OS credential store's label, or a plaintext-fallback reason —
   printed once for the whole run, not per provider
@@ -926,6 +965,8 @@ Saved profiles and shared settings live under `~/.ai-accounts`:
 ~/.ai-accounts/
 ├── config.json
 ├── autoswitch-state.json
+├── auto-update-state.json    # only with automatic updates on
+├── auto-update.log           # same
 ├── dpapi/                    # Windows only: DPAPI-encrypted secret files
 ├── codex/accounts/
 ├── codex/backups/

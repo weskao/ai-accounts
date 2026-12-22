@@ -284,6 +284,32 @@ MESSAGES: dict[str, dict[str, str]] = {
         "en": "Next reset: {next}",
         "zh-TW": "下次重置：{next}",
     },
+    # Auto-update results (auto_update._settle). `.partial`: the package went
+    # in but its data migration / hook and timer repair did not finish.
+    "notify.auto_update.updated.title": {
+        "en": "⬆️ ai-accounts updated automatically: {old} → {new}",
+        "zh-TW": "⬆️ ai-accounts 已自動更新：{old} → {new}",
+    },
+    "notify.auto_update.updated.body": {
+        "en": "📝 What changed: {url}",
+        "zh-TW": "📝 更新內容：{url}",
+    },
+    "notify.auto_update.partial.title": {
+        "en": "⚠️ ai-accounts updated: {old} → {new}, but setup did not finish",
+        "zh-TW": "⚠️ ai-accounts 已更新：{old} → {new}，但後續設定未完成",
+    },
+    "notify.auto_update.partial.body": {
+        "en": "💡 Finish it with: ai-accounts migrate\n📄 Log: {log}",
+        "zh-TW": "💡 請執行：ai-accounts migrate\n📄 記錄檔：{log}",
+    },
+    "notify.auto_update.failed.title": {
+        "en": "❌ ai-accounts could not update itself to {new}",
+        "zh-TW": "❌ ai-accounts 自動更新至 {new} 失敗",
+    },
+    "notify.auto_update.failed.body": {
+        "en": "Still on {old}; it keeps trying, at most once an hour.\n💡 By hand: ai-accounts update\n📄 Log: {log}",
+        "zh-TW": "目前仍為 {old}，會繼續重試（最多每小時一次）。\n💡 手動更新：ai-accounts update\n📄 記錄檔：{log}",
+    },
     # Reset-voucher (RESETS EXPIRE) reminders: `{left}` is format_elapsed's
     # "5h 12m", `{at}` the compact expiry time. `.many.title`/`.line` group
     # several the way the quota-reset wording above does.
@@ -388,6 +414,14 @@ MESSAGES: dict[str, dict[str, str]] = {
     "config.update_check.label": {"zh-TW": "檢查更新"},
     "config.update_check.help": {
         "zh-TW": "指令結束後，若 GitHub 有更新的 ai-accounts 版本就提示（背景查詢，每 10 分鐘最多一次）。"
+    },
+    "config.auto_update.label": {"zh-TW": "自動更新"},
+    "config.auto_update.help": {
+        "zh-TW": "由獨立的排程工作自動安裝新版 ai-accounts，並依上方的「通知方式」通知你。關機期間錯過的檢查不會累積，開機後只檢查一次。"
+    },
+    "config.auto_update_interval.label": {"zh-TW": "↳ 檢查頻率"},
+    "config.auto_update_interval.help": {
+        "zh-TW": "自動更新多久檢查一次新版本，只在自動更新開啟時有作用。"
     },
     "update.available": {
         "en": "ai-accounts {latest} is available (you have {current})",
@@ -693,6 +727,7 @@ MESSAGES: dict[str, dict[str, str]] = {
     "error.int": {"zh-TW": "{key} 必須是整數{bounds}，得到 {raw}"},
     "error.choice": {"zh-TW": "{key} 必須是 {choices} 之一，得到 {raw}"},
     "error.max_len": {"zh-TW": "{key} 最多 {max_len} 個字元，目前是 {length} 個"},
+    "error.scheduler": {"zh-TW": "設定已儲存，但作業系統排程沒有接受：{error}"},
     "error.notify_channel": {"zh-TW": "無效的通知方式 {channel}：必須是 {channels} 之一"},
     # ── CLI help text (translations only; English lives in each module's
     # HELP constant — same asymmetric convention as the config labels above:

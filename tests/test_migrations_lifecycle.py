@@ -25,7 +25,13 @@ from test_migrations import (  # tests/ is on sys.path
 )
 
 from ai_accounts import _utils as u
-from ai_accounts import ai_accounts, autoswitch_hooks, autoswitch_timer, doctor
+from ai_accounts import (
+    ai_accounts,
+    auto_update,
+    autoswitch_hooks,
+    autoswitch_timer,
+    doctor,
+)
 from ai_accounts import migrations as mig
 from ai_accounts import update_check as uc
 from ai_accounts.providers import PROVIDERS
@@ -51,16 +57,26 @@ class Integrations:
     """Recorder standing in for the OS scheduler and the hook writer."""
 
     def __init__(self, monkeypatch, *, timer=True, hooks=True):
-        self.timer, self.hooks = timer, hooks
+        self.timer, self.hooks, self.auto_update = timer, hooks, False
         self.calls: list[str] = []
         self.hooks_verify = True
         self.timer_error: Exception | None = None
-        monkeypatch.setattr(autoswitch_timer, "status", lambda: "installed" if self.timer else "not installed")
+        monkeypatch.setattr(autoswitch_timer, "status", self._status)
+        monkeypatch.setattr(auto_update, "sync", self._sync_auto_update)
         monkeypatch.setattr(autoswitch_timer, "install", self._install_timer)
         monkeypatch.setattr(autoswitch_timer, "_tcc_blocked_source", lambda: None)
         monkeypatch.setattr(autoswitch_hooks, "any_installed", lambda: self.hooks)
         monkeypatch.setattr(autoswitch_hooks, "install", lambda: self.calls.append("hooks"))
         monkeypatch.setattr(autoswitch_hooks, "is_installed", lambda: self.hooks_verify)
+
+    def _status(self, job=autoswitch_timer.AUTOSWITCH):
+        on = self.auto_update if job is auto_update.JOB else self.timer
+        return "installed" if on else "not installed"
+
+    def _sync_auto_update(self):
+        self.calls.append("auto-update")
+        if self.timer_error:
+            raise self.timer_error
 
     def _install_timer(self, interval_sec=None):
         self.calls.append(f"timer:{interval_sec}")
@@ -164,6 +180,31 @@ def test_absent_integrations_are_never_installed(home, monkeypatch):
     assert state()["integrations"]["status"] == "absent"
 
 
+def test_an_upgrade_reregisters_the_auto_update_job(home, monkeypatch, capsys):
+    integ = Integrations(monkeypatch, timer=False, hooks=False)
+    integ.auto_update = True
+    assert mig.run(dry_run=True) == 0
+    assert "auto-update" in capsys.readouterr().out
+    assert mig.run() == 0
+    assert integ.calls == ["auto-update"]
+
+
+def test_an_auto_update_never_reregisters_the_job_it_runs_in(home, monkeypatch):
+    # Unloading that launchd job would kill the run before it can report the result.
+    integ = Integrations(monkeypatch)
+    integ.auto_update = True
+    monkeypatch.setenv(mig.BACKGROUND_ENV, "1")
+    assert mig.run() == 0
+    assert integ.calls == ["hooks", "timer:None"]
+
+
+def test_a_failed_auto_update_registration_is_reported(home, monkeypatch, capsys):
+    integ = Integrations(monkeypatch, timer=False, hooks=False)
+    integ.auto_update, integ.timer_error = True, OSError("scheduler said no")
+    assert mig.run() == 1
+    assert "auto-update: scheduler said no" in capsys.readouterr().err
+
+
 def test_a_removed_timer_stays_removed(home, monkeypatch):
     integ = Integrations(monkeypatch, timer=False, hooks=True)
     assert mig.run() == 0
@@ -203,7 +244,7 @@ def test_missing_vendor_cli_is_reported_and_never_installed(home, integ, monkeyp
 
 
 def test_real_hook_repair_keeps_user_hooks_and_updates_stale_interpreter(home, monkeypatch):
-    monkeypatch.setattr(autoswitch_timer, "status", lambda: "not installed")
+    monkeypatch.setattr(autoswitch_timer, "status", lambda job=None: "not installed")
     settings = home / ".claude" / "settings.json"
     settings.parent.mkdir(parents=True)
     user_hook = {"type": "command", "command": "echo mine"}

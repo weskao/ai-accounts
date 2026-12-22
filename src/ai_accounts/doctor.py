@@ -353,6 +353,22 @@ def _check_timer() -> _Check:
     return _Check(True, state)
 
 
+def _check_auto_update() -> _Check:
+    """Whether automatic updates are on and their OS job is really there."""
+    cfg = autoswitch.load_config()
+    if not autoswitch.config_flag("auto_update", cfg):
+        return _Check(True, "off")
+    try:
+        from . import auto_update, autoswitch_timer
+
+        registered = autoswitch_timer.status(auto_update.JOB) == "installed"
+    except Exception as exc:
+        return _Check(False, f"status probe failed: {exc}")
+    if not registered:
+        return _Check(False, "on, but its job is not registered — run: ai-accounts config set auto_update true")
+    return _Check(True, f"on, every {cfg['auto_update_interval']}")
+
+
 def _check_migrations() -> _Check:
     """Run-level line: data schema and last integration repair (read-only)."""
     from . import migrations
@@ -473,6 +489,7 @@ def _print_table(
     note = _timer_note(timer)
     if note:
         print(note)
+    print(f"Auto-update: {_mark(_check_auto_update())}")
     print(f"Token storage: {_mark(token_storage)}")
     print(f"Migrations: {_mark(_check_migrations())}")
     footer = _account_tool_footer(rows, account_tool_note)
@@ -495,6 +512,7 @@ def _print_json(
             for row in rows
         },
         "autoswitch_timer": timer.to_json(),
+        "auto_update": _check_auto_update().to_json(),
         "token_storage": token_storage.to_json(),
         "migrations": _check_migrations().to_json(),
         # Always present (possibly null) so a scripted consumer doesn't need

@@ -136,6 +136,7 @@ from __future__ import annotations
 
 import getpass
 import json
+import subprocess
 import sys
 import threading
 import warnings
@@ -176,18 +177,30 @@ _MIN_WIDTH = 40
 def _save_config(updates: dict) -> None:
     """Save only config values; OS setup is an explicit, one-time action.
 
-    The one exception: an already-installed timer is re-registered when a
+    Two exceptions. An already-installed timer is re-registered when a
     ``reregisters_timer`` value (its interval) actually changes, since the OS
-    scheduler keeps running the interval it was registered with.
+    scheduler keeps running the interval it was registered with. And saving a
+    ``drives_update_job`` value makes the auto-update job match the settings.
+    A scheduler that refuses is a ``ValueError``, which every caller shows; the
+    value itself is saved by then.
     """
     timer_keys = [f.key for f in config_schema.FIELDS if f.reregisters_timer and f.key in updates]
     before = autoswitch.load_config() if timer_keys else {}
     autoswitch.save_config(updates)
-    if any(updates[k] != before.get(k) for k in timer_keys):
-        from . import autoswitch_timer
+    try:
+        if any(updates[k] != before.get(k) for k in timer_keys):
+            from . import autoswitch_timer
 
-        if autoswitch_timer.status() == "installed":
-            autoswitch_timer.install()
+            if autoswitch_timer.status() == "installed":
+                autoswitch_timer.install()
+        if any(f.drives_update_job and f.key in updates for f in config_schema.FIELDS):
+            from . import auto_update
+
+            auto_update.sync()
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError(
+            i18n.t("error.scheduler", default="saved, but the OS scheduler refused: {error}", error=exc)
+        ) from exc
 
 
 class _Saver:

@@ -38,6 +38,13 @@ NOTIFY_CHANNELS = ("desktop", "telegram", "none")
 # Quota window choices, with the default first.
 SWITCH_WINDOWS = ("1week", "5h", "either")
 
+# How often auto-update may check, in seconds. The unit letter also names the
+# `elapsed.*` message each choice is displayed with.
+UPDATE_INTERVALS = {
+    "1m": 60, "5m": 300, "15m": 900, "30m": 1800,
+    "1h": 3600, "3h": 10800, "6h": 21600, "12h": 43200, "1d": 86400,
+}
+
 _TRUE = ("true", "1", "yes", "on")
 _FALSE = ("false", "0", "no", "off")
 
@@ -90,6 +97,9 @@ class Field:
     # changing it re-registers an already-installed timer — see
     # `config_menu._save_config`. A timer that is not installed is left alone.
     reregisters_timer: bool = False
+    # Saving this value registers, re-registers or removes the auto-update OS
+    # job, which exists only while the setting is on (`auto_update.sync`).
+    drives_update_job: bool = False
 
     def display_group(self, lang: str | None = None) -> str | None:
         """This field's group heading in *lang*, if it has one.
@@ -462,6 +472,28 @@ FIELDS: tuple[Field, ...] = (
         label="Check for updates",
         help="After a command, say when a newer ai-accounts release is on GitHub (checked in the background, at most every 10 minutes).",
         group="General",
+    ),
+    Field(
+        key="auto_update",
+        type=bool,
+        default=False,
+        label="Automatic updates",
+        help="Install a new ai-accounts release by itself, from a scheduled job of its own, and tell you through the notification channel above. Time spent powered off is caught up with a single check at boot.",
+        group="General",
+        drives_update_job=True,
+    ),
+    Field(
+        key="auto_update_interval",
+        type=str,
+        default="1h",
+        choices=tuple(UPDATE_INTERVALS),
+        choice_labels=lambda lang: {
+            choice: i18n.t(f"elapsed.{choice[-1]}", lang=lang, n=choice[:-1]) for choice in UPDATE_INTERVALS
+        },
+        label="↳ Check frequency",
+        help="How often automatic updates look for a new release. Only used while they are on.",
+        group="General",
+        drives_update_job=True,
     ),
 )
 

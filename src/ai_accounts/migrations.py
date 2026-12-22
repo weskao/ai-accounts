@@ -487,9 +487,13 @@ def _recover(state: dict) -> bool:
 # ── integrations ─────────────────────────────────────────────────────────────
 
 def _integrations_present() -> dict[str, bool]:
-    from . import autoswitch_hooks, autoswitch_timer
+    from . import auto_update, autoswitch_hooks, autoswitch_timer
 
-    return {"timer": autoswitch_timer.status() == "installed", "hooks": autoswitch_hooks.any_installed()}
+    return {
+        "timer": autoswitch_timer.status() == "installed",
+        "hooks": autoswitch_hooks.any_installed(),
+        "auto-update": autoswitch_timer.status(auto_update.JOB) == "installed",
+    }
 
 
 def record_integrations(status: str, problems: list[str] | None = None) -> None:
@@ -571,7 +575,7 @@ def _repair(state: dict, *, quiet: bool) -> int:
     Absent ones stay absent: the user never set them up or removed them, and
     a repair must not enable a feature without consent.
     """
-    from . import autoswitch_hooks, autoswitch_timer
+    from . import auto_update, autoswitch_hooks, autoswitch_timer
     from .providers import PROVIDERS
 
     present = _integrations_present()
@@ -599,6 +603,13 @@ def _repair(state: dict, *, quiet: bool) -> int:
                     problems.append(i18n.t("migrate.integrations.timer_failed", _lang()))
                 elif u.IS_MACOS and (folder := autoswitch_timer._tcc_blocked_source()):
                     problems.append(i18n.t("migrate.integrations.tcc", _lang(), folder=folder))
+        # Not during an auto-update: that job is running this, and re-registering
+        # it would unload the run before it can report how the update went.
+        if present.get("auto-update") and not os.environ.get(BACKGROUND_ENV):
+            try:
+                auto_update.sync()
+            except Exception as exc:  # noqa: BLE001 - CalledProcessError, OSError
+                problems.append(f"auto-update: {exc}")
         status = "failed" if problems else "ok"
         if not problems:
             done = [name for name, on in present.items() if on]
