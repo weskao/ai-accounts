@@ -32,8 +32,8 @@ Every notification type `ai-accounts` sends over the Telegram channel, rendered 
 
 ## 8. Reset voucher expiring (single)
 
-![Reset voucher expiring (single)](08-voucher-expiring-single.png)
+![Reset voucher expiring (single)](08-voucher-expiring-single.jpeg)
 
 ## 9. Reset voucher expiring (several)
 
-![Reset voucher expiring (several)](09-voucher-expiring-grouped.png)
+![Reset voucher expiring (several)](09-voucher-expiring-grouped.jpeg)

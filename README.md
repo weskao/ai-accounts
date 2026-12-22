@@ -512,7 +512,15 @@ twice, and a window of 6 hours or less has just the one stage. Several vouchers
 due on the same tick share one grouped notification. It uses the configured `notify` channel, like every other
 notification; with `notify` set to `none` the reminder (and its Codex expiry
 `GET`) is skipped entirely. Both keys are in the "Notifications" group of
-`ai-accounts config`, `codex-accounts config` and `claude-accounts config`.
+`ai-accounts config`, `codex-accounts config` and `claude-accounts config`
+(`reset_expiry_notify` and `reset_expiry_notify_hours`; in zh-TW,
+`重置券到期前提醒` and `↳ 提前幾小時提醒`).
+
+The reminder names each account by its profile, the same name as the `PROFILE`
+column of `list`, with how many vouchers are about to expire, how long is left
+and when they expire:
+
+<img src="docs/telegram-notifications/08-voucher-expiring-single.jpeg" alt="Telegram photo message: Codex profile alice has 2 reset vouchers expiring soon, with the time they expire" width="460">
 
 On the `telegram` channel the reminder arrives as one photo message: the text is
 the caption of a fixed, provider-neutral hourglass-and-ticket card bundled in the
