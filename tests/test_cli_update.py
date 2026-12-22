@@ -117,6 +117,40 @@ def test_a_cli_that_would_ask_questions_is_left_to_the_user():
     assert cu.update_command(provider("vibe"), "/opt/vibe") is None
 
 
+def wrap(world, tmp_path, name, runs):
+    """Put a shell script called *name* first on PATH which hands everything to *runs*."""
+    front = tmp_path / "front"
+    front.mkdir()
+    script = front / name
+    script.write_text(f'#!/usr/bin/env bash\nexec "{runs}" "$@"\n', encoding="utf-8")
+    script.chmod(0o755)
+    os.environ["PATH"] = os.pathsep.join([str(front), os.environ["PATH"]])  # restored by the world fixture
+    return script
+
+
+@posix_only
+def test_a_wrapper_script_is_updated_by_the_manager_of_the_cli_it_starts(world, tmp_path):
+    keg = tmp_path / "Cellar/opencode-v2/2.0.22/bin"
+    world.cli("opencode", version="2.0.22", at=keg)
+    wrap(world, tmp_path, "opencode", world.bin / "opencode")
+    brew = world.bin / "brew"
+    brew.write_text(f'#!/bin/sh\necho "$0 $*" >> "{tmp_path}/calls"\nprintf 2.6.6 > "{keg}/version"\n', encoding="utf-8")
+    brew.chmod(0o755)
+    cu.run_once(T0)
+    assert world.calls() == ["brew upgrade opencode-v2"]
+    assert world.messages == [("⬆️ Updated", "✅ OpenCode 2.0.22 → 2.6.6 (brew)")]
+
+
+@posix_only
+def test_a_script_that_starts_another_copy_is_not_mistaken_for_a_wrapper(world, tmp_path):
+    """A pnpm or asdf shim is a shell script too, but the brew copy behind it on PATH is not what it runs."""
+    world.cli("codex", version="1.0.0", at=tmp_path / "Cellar/codex/1.0.0/bin")
+    other = world.cli("codex", version="3.0.0", at=tmp_path / "pnpm/codex")
+    shim = str(wrap(world, tmp_path, "codex", other))
+    assert cu.update_command(provider("codex"), shim) == [shim, "update"]
+    assert cu.installed_by(shim) == ""
+
+
 # ── one run ──────────────────────────────────────────────────────────────────
 
 

@@ -97,9 +97,36 @@ def sync() -> None:
     at.install(tick_sec(), JOB)
 
 
+def _installed_at(binary: str) -> str:
+    """Where the CLI at *binary* really is: through links, and through a shell script that wraps it.
+
+    What a script starts cannot be read from it, so a copy further down PATH counts
+    only if a package manager owns it and it reports the script's own version. That
+    keeps a pnpm or asdf shim, also a script, apart from an unrelated copy.
+    """
+    path = Path(binary).resolve()
+    installed_at = path.as_posix()
+    if any(location.search(installed_at) for location, _ in (*_MANAGERS, *_NODE_MANAGERS)):
+        return installed_at
+    try:
+        with path.open("rb") as file:
+            is_script = re.match(rb"#!.*sh\b", file.readline(200))
+    except OSError:
+        return installed_at
+    if not is_script:
+        return installed_at
+    copies = (shutil.which(Path(binary).name, path=folder) for folder in os.get_exec_path())
+    owned = {
+        real: copy for copy in copies
+        if copy and any(location.search(real := Path(copy).resolve().as_posix()) for location, _ in _MANAGERS)
+    }
+    version = _version(binary) if owned else ""
+    return next((real for real, copy in owned.items() if version and _version(copy) == version), installed_at)
+
+
 def update_command(provider: Provider, binary: str) -> list[str] | None:
     """The command that updates the CLI at *binary*, or None if only the user can do it."""
-    installed_at = Path(binary).resolve().as_posix()
+    installed_at = _installed_at(binary)
     for location, command in _MANAGERS:
         if found := location.search(installed_at):
             return [*command, found[1]]
@@ -108,7 +135,7 @@ def update_command(provider: Provider, binary: str) -> list[str] | None:
 
 def installed_by(binary: str) -> str:
     """The package manager that installed the CLI at *binary*, or "" when its location does not tell."""
-    installed_at = Path(binary).resolve().as_posix()
+    installed_at = _installed_at(binary)
     managers = (*((location, command[0]) for location, command in _MANAGERS), *_NODE_MANAGERS)
     return next((name for location, name in managers if location.search(installed_at)), "")
 
@@ -119,7 +146,7 @@ def note(key: str, lang: str | None = None) -> str:
     binary = shutil.which(provider.binary)
     if binary is None:
         return i18n.t("cli_update.note.missing", lang)
-    if update_command(provider, binary) is None:
+    if not provider.update and update_command(provider, binary) is None:
         return i18n.t("cli_update.note.manual", lang)
     last = (aw._read_json(state_path()).get("clis") or {}).get(key) or {}
     return i18n.t("cli_update.note.failed", lang) if last.get("failed") else str(last.get("version") or "")
@@ -201,10 +228,12 @@ def _update_all(state: dict, targets: list[Provider]) -> None:
         repeated = last.get("failed")
         seen[provider.key] = {"version": after or before, "failed": not worked}
         u.atomic_write_json(state_path(), state)
+        if worked and after == before:
+            continue
         manager = installed_by(shutil.which(provider.binary) or binary)
-        if worked and after != before:
+        if worked:
             updated.append(at.update_line("updated", provider.name, before, manager=manager, new=after))
-        elif not worked and not repeated:  # said once per failing streak, not every day
+        elif not repeated:  # said once per failing streak, not every day
             by_hand = " ".join([Path(command[0]).name, *command[1:]])
             failed.append(at.update_line("failed", provider.name, before, manager=manager, command=by_hand))
     if updated or failed:
