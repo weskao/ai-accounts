@@ -37,3 +37,11 @@ Every notification type `ai-accounts` sends over the Telegram channel, rendered 
 ## 9. Reset voucher expiring (several)
 
 ![Reset voucher expiring (several)](09-voucher-expiring-grouped.jpeg)
+
+## 10. ai-accounts updated itself
+
+![ai-accounts updated itself](10-ai-accounts-updated.png)
+
+## 11. AI CLIs updated, one failed
+
+![AI CLIs updated, one failed](11-ai-clis-updated.png)

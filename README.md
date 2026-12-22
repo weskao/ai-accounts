@@ -31,10 +31,10 @@ See [Auto-switch](#auto-switch) for setup and activation commands.
 
 With `notify` set to `telegram`, auto-switch and the timer message you when an
 account is switched, when no account is left to switch to, when a token needs a
-re-login, or when a quota window resets. Every message ends with the source
-device. The "account switched" message arrives as a photo (a bundled card,
+re-login, when a quota window resets, or when ai-accounts or an AI CLI was updated.
+Every message ends with the source device. The "account switched" message arrives as a photo (a bundled card,
 `src/ai_accounts/assets/account_switch.jpeg`) with the text as its caption, falling
-back to plain text if the photo cannot be sent. All nine message types are in
+back to plain text if the photo cannot be sent. All eleven message types are in
 [Telegram notification examples](docs/telegram-notifications/README.md); a few of them:
 
 <img src="docs/telegram-notifications/01-switched-restarted.png" alt="Telegram photo message: Codex switched from alice to bob and the session restarted" width="460">
@@ -121,7 +121,8 @@ manual step is required, also when you skip several releases.
 
 ### Automatic updates
 
-Off by default. Turn it on in `ai-accounts config` ("Update ai-accounts
+**Off by default**, because a release is installed without checking a signature:
+turning it on means trusting every new release tag of this repository. Turn it on in `ai-accounts config` ("Update ai-accounts
 automatically" and "Version check interval" under General), or with:
 
 ```sh
@@ -142,6 +143,9 @@ independent of the auto-switch timer; turning it off removes the job.
   a release was installed, one when it was installed but you still have to run
   `ai-accounts migrate`, and one per release that failed. A failed release is
   retried at most once an hour without repeating the message. Finding nothing new is only logged.
+
+  <img src="docs/telegram-notifications/10-ai-accounts-updated.png" alt="Telegram message: ai-accounts updated from 0.35.2 to 0.36.0, with a link to what changed" width="560">
+
 - **Log:** `~/.ai-accounts/auto-update.log`, including the installer's own output;
   past 512 KB it moves to `auto-update.log.1`, replacing the previous one.
 - **Never a downgrade.** Only a newer release is installed, and not one you
@@ -204,7 +208,11 @@ ai-accounts config set cli_update true           # on, and schedule it on this c
 
   The name in parentheses is the package manager that installed the CLI on this
   computer (`brew`, `uv`, `pipx`, `npm` or `bun`), read from where it is installed.
-  When that does not tell, as for Codex here, nothing is shown.
+  When that does not tell, as for Codex here, nothing is shown. A CLI that failed
+  comes with the command to update it by hand:
+
+  <img src="docs/telegram-notifications/11-ai-clis-updated.png" alt="Telegram message: Claude Code and Codex updated, OpenCode failed with the command to update it by hand" width="380">
+
 - **Log:** `~/.ai-accounts/cli-update.log`, with the same size limit.
 
 ### Upgrades and data migration
