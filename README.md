@@ -182,7 +182,9 @@ ai-accounts config set cli_update true           # on, and schedule it on this c
   `uv tool upgrade` or `pipx upgrade` for a Homebrew, uv or pipx install, and its own
   command (`codex update`, `opencode upgrade`, …) otherwise. `vibe` asks a question
   when it updates itself, so outside those three it has to be updated by hand, and
-  the page says so. CLIs that are not installed are skipped.
+  the page says so.
+- **CLIs that are not installed are skipped**, without a message; so is a launcher
+  left on `PATH` that no longer starts. One CLI going wrong never stops the others.
 - **A CLI in use is updated too.** A session that is already open keeps running
   the version it started with until you restart it.
 - **Missed runs do not pile up**, and nothing is counted without network, as above.

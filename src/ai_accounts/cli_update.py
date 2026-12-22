@@ -148,9 +148,12 @@ def _online() -> bool:
     return True
 
 
-def _update_one(provider: Provider, binary: str, command: Sequence[str]) -> tuple[str, str, bool]:
-    """Update one CLI: its version before and after, and whether that worked."""
+def _update_one(provider: Provider, binary: str, command: Sequence[str]) -> tuple[str, str, bool] | None:
+    """Update one CLI: its version before and after, and whether that worked. None = nothing there to update."""
     before = _version(binary)
+    if not before and command[0] == binary:  # a leftover launcher: it cannot update itself either
+        _log(f"{provider.binary}: does not start, skipped")
+        return None
     _log(f"{provider.binary}: {before or 'unknown version'}, running: {' '.join(command)}")
     try:
         code = u.run_logged(command, log_path(), timeout=_UPDATE_LIMIT_SEC, env={"HOMEBREW_NO_ASK": "1"})
@@ -169,18 +172,33 @@ def _update_one(provider: Provider, binary: str, command: Sequence[str]) -> tupl
     return before, after, False
 
 
-def _update_all(state: dict, targets: list[tuple[Provider, str]]) -> None:
-    """Update every CLI in *targets*, saving each result as it lands, then send one message."""
+def _update_all(state: dict, targets: list[Provider]) -> None:
+    """Update every CLI in *targets*, saving each result as it lands, then send one message.
+
+    As in ``ai-accounts list``, each provider is on its own: one that is missing or
+    goes wrong never costs the others their turn.
+    """
     updated: list[str] = []
     failed: list[str] = []
     seen = state.setdefault("clis", {})
-    for provider, binary in targets:
+    for provider in targets:
+        binary = shutil.which(provider.binary)
+        if binary is None:  # uninstalled while this run waited for the lock
+            continue
         command = update_command(provider, binary)
         if command is None:
             _log(f"{provider.binary}: cannot be updated without you; run its own update command")
             continue
-        before, after, worked = _update_one(provider, binary, command)
-        repeated = (seen.get(provider.key) or {}).get("failed")
+        last = seen.get(provider.key) or {}
+        try:
+            result = _update_one(provider, binary, command)
+        except Exception as exc:  # noqa: BLE001 - reported like any failed update
+            _log(f"{provider.binary}: update failed ({type(exc).__name__}: {exc})")
+            result = (str(last.get("version") or ""), "", False)
+        if result is None:
+            continue
+        before, after, worked = result
+        repeated = last.get("failed")
         seen[provider.key] = {"version": after or before, "failed": not worked}
         u.atomic_write_json(state_path(), state)
         manager = installed_by(shutil.which(provider.binary) or binary)
@@ -203,11 +221,7 @@ def run_once(now: float | None = None) -> int:
     state = aw._read_json(state_path())
     if not u.check_due(state.get("checked_at"), now, _interval_sec(), tick_sec()):
         return 0
-    targets = [
-        (provider, binary)
-        for provider in PROVIDERS
-        if aw.config_flag(f"cli_update_{provider.key}", cfg) and (binary := shutil.which(provider.binary))
-    ]
+    targets = [p for p in PROVIDERS if aw.config_flag(f"cli_update_{p.key}", cfg) and u.have(p.binary)]
     if targets and not _online():
         _log("no network; trying again on the next run")
         return 0

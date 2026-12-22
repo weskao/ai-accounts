@@ -196,6 +196,60 @@ def test_every_provider_has_a_product_name():
 
 
 @posix_only
+def test_clis_that_are_not_installed_are_skipped_without_a_word(world):
+    cu.run_once(T0)  # not one of them is there
+    assert (world.calls(), world.messages) == ([], [])
+    (world.bin / "claude").symlink_to(world.bin / "gone")  # what an uninstall left behind
+    world.cli("codex")
+    cu.run_once(T0 + DAY)
+    assert world.calls() == ["codex update"]
+    assert world.messages == [("⬆️ Updated", "✅ Codex 1.0.0 → 1.1.0")]
+    assert list(json.loads(cu.state_path().read_text(encoding="utf-8"))["clis"]) == ["codex"]
+
+
+@posix_only
+def test_a_leftover_launcher_that_cannot_start_is_skipped(world):
+    """A version manager's shim stays on PATH after the CLI behind it is gone."""
+    shim = world.bin / "claude"
+    shim.write_text("#!/bin/sh\necho 'no version is set' >&2\nexit 126\n", encoding="utf-8")
+    shim.chmod(0o755)
+    world.cli("codex")
+    cu.run_once(T0)
+    assert world.messages == [("⬆️ Updated", "✅ Codex 1.0.0 → 1.1.0")]
+    assert "claude: does not start" in log_text()
+
+
+@posix_only
+def test_a_cli_uninstalled_while_waiting_for_the_lock_is_skipped(world, monkeypatch):
+    world.cli("codex")
+    world.cli("claude")
+
+    @contextlib.contextmanager
+    def slow_lock(*_, **__):
+        (world.bin / "codex").unlink()
+        yield True
+
+    monkeypatch.setattr(u, "file_lock", slow_lock)
+    cu.run_once(T0)
+    assert world.calls() == ["claude update"]
+    assert world.messages == [("⬆️ Updated", "✅ Claude Code 1.0.0 → 1.1.0")]
+
+
+@posix_only
+def test_one_cli_that_crashes_the_updater_does_not_stop_the_others(world, monkeypatch):
+    world.cli("codex")
+    world.cli("claude")
+    real = cu._update_one
+    monkeypatch.setattr(cu, "_update_one", lambda p, *a: 1 / 0 if p.key == "codex" else real(p, *a))
+    cu.run_once(T0)
+    assert world.calls() == ["claude update"]
+    (title, body), = world.messages
+    assert title == "⚠️ Updated, some failed"
+    assert "✅ Claude Code 1.0.0 → 1.1.0" in body and "❌ Codex" in body
+    assert "ZeroDivisionError" in log_text()
+
+
+@posix_only
 def test_a_cli_switched_off_is_not_touched(world):
     world.cli("codex")
     world.cli("claude")
