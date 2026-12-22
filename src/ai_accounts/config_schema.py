@@ -13,8 +13,9 @@ Delegated elsewhere: reading, writing and merging the config file
 and the CLI surface that prints these values (``ai_accounts``).
 
 Dependency direction (deliberate, do not invert): this module imports only
-:mod:`ai_accounts.i18n` — itself a leaf, so the ``language`` field can offer the
-real language list instead of a hand-kept copy of it. :mod:`ai_accounts.autoswitch` imports it,
+:mod:`ai_accounts.i18n` and :mod:`ai_accounts.providers` — both leaves, so the
+``language`` field and the per-CLI update switches come from the real lists
+instead of hand-kept copies. :mod:`ai_accounts.autoswitch` imports it,
 derives ``DEFAULTS``/``NOTIFY_CHANNELS`` from it, and keeps its historical
 ``_mask`` name as an alias of :func:`mask_secret` for its own callers.
 Importing ``autoswitch`` from here would be a cycle.
@@ -26,17 +27,25 @@ new flag ends up stored as the truthy *string* ``"false"``.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 import telegram_kit
 
 from ai_accounts import i18n
+from ai_accounts.providers import PROVIDERS
 
 NOTIFY_CHANNELS = ("desktop", "telegram", "none")
 
 # Quota window choices, with the default first.
 SWITCH_WINDOWS = ("1week", "5h", "either")
+
+# How often an update job may check, in seconds. The unit letter also names the
+# `elapsed.*` message each choice is displayed with.
+UPDATE_INTERVALS = {
+    "1m": 60, "5m": 300, "15m": 900, "30m": 1800,
+    "1h": 3600, "3h": 10800, "6h": 21600, "12h": 43200, "1d": 86400,
+}
 
 _TRUE = ("true", "1", "yes", "on")
 _FALSE = ("false", "0", "no", "off")
@@ -90,6 +99,17 @@ class Field:
     # changing it re-registers an already-installed timer — see
     # `config_menu._save_config`. A timer that is not installed is left alone.
     reregisters_timer: bool = False
+    # The module whose `sync()` registers, re-registers or removes its OS job
+    # to match the settings; it runs after every save of this value.
+    syncs_job: str | None = None
+    # The key of the row that opens the page this field lives on. None = the
+    # main list. The numbered fallback has no pages and lists it under that row.
+    page: str | None = None
+    # Optional dim remark after the value, e.g. "not installed".
+    note: Callable[[str | None], str] | None = None
+    # Shares one help message between fields that differ only in `label`, which
+    # is then a product name and is never translated.
+    help_key: str | None = None
 
     def display_group(self, lang: str | None = None) -> str | None:
         """This field's group heading in *lang*, if it has one.
@@ -117,12 +137,13 @@ class Field:
         threshold's help stays in sync with whatever it is currently set to
         instead of a hardcoded "90%"/"10%". ``remaining`` is how far *value*
         sits below ``maximum`` — only meaningful for a field that declares
-        one. A help text with neither placeholder is unaffected.
+        one. ``{name}`` is this field's label, for a shared ``help_key``. A
+        help text without placeholders is unaffected.
         """
-        text = i18n.t(f"config.{self.key}.help", lang=lang, default=self.help)
+        text = i18n.t(f"config.{self.help_key or self.key}.help", lang=lang, default=self.help)
         if value is None:
             value = self.default
-        fmt: dict[str, object] = {"value": value}
+        fmt: dict[str, object] = {"value": value, "name": self.label}
         if self.maximum is not None and isinstance(value, int):
             fmt["remaining"] = self.maximum - value
         return text.format(**fmt)
@@ -274,6 +295,20 @@ _RESET_NOTIFY_PROGRAMS = (
     "grok-accounts",
 )
 
+def _interval_labels(lang: str | None) -> dict[str, str]:
+    return {choice: i18n.t(f"elapsed.{choice[-1]}", lang=lang, n=choice[:-1]) for choice in UPDATE_INTERVALS}
+
+
+def _cli_note(key: str) -> Callable[[str | None], str]:
+    def note(lang: str | None) -> str:
+        # Here, not at the top: it imports autoswitch, which imports this module.
+        from ai_accounts import cli_update
+
+        return cli_update.note(key, lang)
+
+    return note
+
+
 FIELDS: tuple[Field, ...] = (
     Field(
         key="enabled",
@@ -314,7 +349,7 @@ FIELDS: tuple[Field, ...] = (
         default="desktop",
         choices=NOTIFY_CHANNELS,
         label="Notifications",
-        help="Where a switch is announced: desktop, telegram or none.",
+        help="Where notifications are sent: desktop, telegram or none.",
         group="Notifications",
     ),
     Field(
@@ -459,11 +494,70 @@ FIELDS: tuple[Field, ...] = (
         key="update_check",
         type=bool,
         default=True,
-        label="Check for updates",
+        label="Announce new ai-accounts versions",
         help="After a command, say when a newer ai-accounts release is on GitHub (checked in the background, at most every 10 minutes).",
         group="General",
     ),
+    Field(
+        key="auto_update",
+        type=bool,
+        default=False,
+        label="Update ai-accounts automatically",
+        help="Install a new ai-accounts release by itself, from a scheduled job of its own, and tell you through the notification channel above. Time spent powered off is caught up with a single check at boot.",
+        group="General",
+        syncs_job="auto_update",
+    ),
+    Field(
+        key="auto_update_interval",
+        type=str,
+        default="1h",
+        choices=tuple(UPDATE_INTERVALS),
+        choice_labels=_interval_labels,
+        label="↳ Version check interval",
+        help="How often to look for a new ai-accounts version. Only used while the setting above is on.",
+        group="General",
+        syncs_job="auto_update",
+    ),
+    Field(
+        key="cli_update",
+        type=bool,
+        default=True,
+        label="Update AI CLIs automatically",
+        help="Keep the installed AI CLIs (codex, claude, …) up to date from a scheduled job, even while one is in use, and send the result through your notification channel. Press Enter for one switch per CLI.",
+        group="General",
+        syncs_job="cli_update",
+    ),
+    Field(
+        key="cli_update_interval",
+        type=str,
+        default="1h",
+        choices=tuple(UPDATE_INTERVALS),
+        choice_labels=_interval_labels,
+        label="↳ CLI update interval",
+        help="How often the AI CLIs are updated. Only used while the setting above is on. The first update runs one interval after this is scheduled.",
+        group="General",
+        syncs_job="cli_update",
+    ),
+    *(
+        Field(
+            key=f"cli_update_{provider.key}",
+            type=bool,
+            default=True,
+            label=provider.binary,
+            help="Include {name} in the automatic updates. A CLI that is not installed is skipped.",
+            help_key="cli_update_each",
+            group="AI CLIs",
+            page="cli_update",
+            note=_cli_note(provider.key),
+        )
+        for provider in PROVIDERS
+    ),
 )
+
+
+def interval_sec(key: str, cfg: Mapping[str, object]) -> int:
+    """The interval setting *key* in seconds; a hand-edited junk value reads as the default."""
+    return UPDATE_INTERVALS.get(str(cfg.get(key)), UPDATE_INTERVALS[str(_require(key).default)])
 
 
 def field(key: str) -> Field | None:

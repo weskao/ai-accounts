@@ -100,6 +100,11 @@ validation is ``Field.parse``. Appending a 7th field to
 ``config_schema.FIELDS`` needs no change here — see
 ``tests/test_config_menu.py::SeventhFieldTest``.
 
+**Pages.** A field that names a ``page`` is not on the main list: it lives one
+level down, behind the row whose key it names. That row is still a switch
+(←→/Space); Enter opens it. Every function here takes ALL the fields and picks
+the visible ones with :func:`page_rows`; a cursor is an index into those.
+
 **Deliberate decisions, recorded so they read as choices:**
 
 * *Every change saves itself* — there is no ``s`` key, so quitting can no
@@ -134,8 +139,12 @@ validation is ``Field.parse``. Appending a 7th field to
 
 from __future__ import annotations
 
+import contextlib
 import getpass
+import importlib
+import io
 import json
+import subprocess
 import sys
 import threading
 import warnings
@@ -145,7 +154,7 @@ from pathlib import Path
 
 from . import _keyreader as kr
 from . import _present, autoswitch, config_schema, i18n
-from ._present import elide, visible_len, wrap
+from ._present import elide, strip_ansi, visible_len, wrap
 from ._utils import (
     BOLD,
     CYAN,
@@ -165,29 +174,82 @@ _CURSOR_MARK = "❯ "
 _NO_CURSOR_MARK = "  "
 _UNSET_EN = "(unset)"
 _FOOTER_HINT_EN = (
-    "↑↓ select · ←→ change · ⏎ edit/toggle · d reset · D reset all · Esc cancel"
+    "↑↓ select · ←→ change · ⏎ edit/toggle/open › · d reset · D reset all · Esc cancel"
     " · q/Ctrl+C quit · saves as you go"
 )
+_PAGE_HINT_EN = (
+    "↑↓ select · ←→/Space/⏎ change · d reset · D reset this page · q/Esc back · Ctrl+C quit · saves as you go"
+)
 _RESET_CONFIRM_EN = "Reset ALL settings to their defaults? [y/N]"
+_RESET_PAGE_CONFIRM_EN = "Reset everything on this page to its default? [y/N]"
 _RESET_FIELD_CONFIRM_EN = 'Reset "{label}" to {value}? [y/N]'
+_SCHEDULE_CONFIRM_EN = "This is on, but not scheduled on this computer yet. Schedule it now? [y/N]"
 _MIN_WIDTH = 40
 
 
 def _save_config(updates: dict) -> None:
     """Save only config values; OS setup is an explicit, one-time action.
 
-    The one exception: an already-installed timer is re-registered when a
+    Two exceptions. An already-installed timer is re-registered when a
     ``reregisters_timer`` value (its interval) actually changes, since the OS
-    scheduler keeps running the interval it was registered with.
+    scheduler keeps running the interval it was registered with. And saving a
+    ``syncs_job`` value makes the job of the module it names match the settings.
+    A scheduler that refuses is a ``ValueError``, which every caller shows; the
+    value itself is saved by then.
     """
     timer_keys = [f.key for f in config_schema.FIELDS if f.reregisters_timer and f.key in updates]
     before = autoswitch.load_config() if timer_keys else {}
     autoswitch.save_config(updates)
-    if any(updates[k] != before.get(k) for k in timer_keys):
-        from . import autoswitch_timer
+    try:
+        if any(updates[k] != before.get(k) for k in timer_keys):
+            from . import autoswitch_timer
 
-        if autoswitch_timer.status() == "installed":
-            autoswitch_timer.install()
+            if autoswitch_timer.status() == "installed":
+                autoswitch_timer.install()
+        for module in dict.fromkeys(f.syncs_job for f in config_schema.FIELDS if f.syncs_job and f.key in updates):
+            _job_module(module).sync()
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError(
+            i18n.t("error.scheduler", default="saved, but the OS scheduler refused: {error}", error=exc)
+        ) from exc
+
+
+def _job_module(name: str):
+    """The module a ``syncs_job`` field names, imported only when its job is needed."""
+    return importlib.import_module(f".{name}", __package__)
+
+
+def _unscheduled(field: config_schema.Field, values: Mapping[str, object]) -> bool:
+    """Whether *field* is a switch that is on while the OS job it drives is missing."""
+    if not (field.syncs_job and field.type is bool and values.get(field.key, field.default) is True):
+        return False
+    from . import autoswitch_timer
+
+    try:
+        return autoswitch_timer.status(_job_module(field.syncs_job).JOB) != "installed"
+    except (OSError, subprocess.SubprocessError):
+        return False  # cannot tell; `doctor` reports the probe's own failure
+
+
+def page_rows(fields: Sequence[config_schema.Field], page: str | None = None) -> list[config_schema.Field]:
+    """The rows of the main list, or of *page*: its own switch, then what it holds."""
+    if page is None:
+        return [f for f in fields if f.page is None]
+    return [f for f in fields if f.key == page] + [f for f in fields if f.page == page]
+
+
+def _page_summary(
+    field: config_schema.Field, fields: Sequence[config_schema.Field], values: Mapping[str, object]
+) -> str:
+    """What the main list adds to a row that opens a page: how many of its switches are on."""
+    inside = [f for f in fields if f.page == field.key]
+    if not inside:
+        return ""
+    switches = [f for f in inside if f.type is bool]
+    if not switches or not values.get(field.key, field.default):
+        return " ›"
+    on = sum(values.get(f.key, f.default) is True for f in switches)
+    return f" · {on}/{len(switches)} ›"
 
 
 class _Saver:
@@ -200,12 +262,17 @@ class _Saver:
     leave the older value on disk. A failure is remembered (not retried) for
     the menu to show, and :meth:`close` flushes before the menu returns, so a
     change is on disk by the time the process moves on.
+
+    What a save says on stderr is collected as a warning for the menu to show:
+    printed over the frame, it would move the cursor and every later repaint
+    would leave the top of the previous frame behind.
     """
 
     def __init__(self, save: Callable[[dict], None] = _save_config) -> None:
         self._save = save
         self._pending: dict = {}
         self._error: str | None = None
+        self._warning: str | None = None
         self._lock = threading.Lock()
         self._worker: threading.Thread | None = None
 
@@ -230,20 +297,32 @@ class _Saver:
                     self._worker = None
                     return
                 batch, self._pending = self._pending, {}
+            said = io.StringIO()
             try:
-                self._save(batch)
+                with contextlib.redirect_stderr(said):
+                    self._save(batch)
             except (ValueError, OSError) as exc:
                 # A pre-existing invalid value elsewhere in the stored config
                 # (e.g. a hand-edited "notify") poisons every rewrite, and a
                 # read-only HOME raises OSError. Neither may kill the menu.
                 with self._lock:
                     self._error = str(exc)
+            # One line without its own marker: the frame wraps it and adds one.
+            if warning := " ".join(strip_ansi(said.getvalue()).replace("⚠️", "").split()):
+                with self._lock:
+                    self._warning = warning
 
     def take_error(self) -> str | None:
         """The last failure, cleared — so one bad write is reported once."""
         with self._lock:
             error, self._error = self._error, None
         return error
+
+    def take_warning(self) -> str | None:
+        """What the last saves said on stderr, cleared like :meth:`take_error`."""
+        with self._lock:
+            warning, self._warning = self._warning, None
+        return warning
 
     def close(self, timeout: float = 5.0) -> str | None:
         """Wait for queued writes, then hand back any failure they hit."""
@@ -280,13 +359,13 @@ def _value_parts(
 
 
 def _format_value(
-    field: config_schema.Field, value: object, lang: str | None = None
+    field: config_schema.Field, value: object, lang: str | None = None, *, inactive: bool = False
 ) -> str:
     """*value* rendered for display, honouring the field's masked flag and
     turning an empty string into a visibly-dimmed ``(unset)`` rather than a
     blank cell that reads as a rendering bug."""
     text, color = _value_parts(field, value, lang)
-    return f"{color}{text}{RESET}"
+    return f"{DIM if inactive else color}{text}{RESET}"
 
 
 def _field_default_display(field: config_schema.Field, lang: str | None = None) -> str:
@@ -337,15 +416,20 @@ def _field_row(
     editing: bool,
     edit_buffer: str,
     lang: str | None = None,
+    remark: str = "",
+    inactive: bool = False,
 ) -> str:
-    """The wide row: ``label`` padded to a shared column, then its value."""
+    """The wide row: ``label`` padded to a shared column, then its value and a
+    dim *remark*. An *inactive* value is dim too: its page is switched off."""
     marker = f"{CYAN}{_CURSOR_MARK}{RESET}" if is_cursor else _NO_CURSOR_MARK
     label = field.display_label(lang)
     pad = " " * (label_width - visible_len(label))
     if is_cursor and editing:
         value_text = f"{MAGENTA}{_shown_buffer(field, edit_buffer)}{RESET}_"
     else:
-        value_text = _format_value(field, value, lang=lang)
+        value_text = _format_value(field, value, lang=lang, inactive=inactive)
+        if remark:
+            value_text += f"{DIM}{remark}{RESET}"
     label_text = f"{CYAN}{BOLD}{label}{RESET}" if is_cursor else label
     return f"{marker}{label_text}{pad}  {value_text}"
 
@@ -365,6 +449,8 @@ def _field_rows_narrow(
     edit_buffer: str,
     lang: str | None,
     width: int,
+    remark: str = "",
+    inactive: bool = False,
 ) -> list[str]:
     """The narrow row: label on its own line, value indented beneath it.
 
@@ -377,6 +463,7 @@ def _field_rows_narrow(
         text, color, suffix = _shown_buffer(field, edit_buffer), MAGENTA, "_"
     else:
         text, color = _value_parts(field, value, lang)
+        color = DIM if inactive else color
         suffix = ""
 
     rows: list[str] = []
@@ -390,6 +477,11 @@ def _field_rows_narrow(
     for index, part in enumerate(chunks):
         tail = suffix if index == len(chunks) - 1 else ""
         rows.append(f"    {color}{part}{RESET}{tail}")
+    if remark and not (is_cursor and editing):
+        if visible_len(rows[-1]) + visible_len(remark) <= width:
+            rows[-1] += f"{DIM}{remark}{RESET}"
+        else:
+            rows.extend(f"    {part}" for part in _wrapped(remark.strip(), DIM, width - 4))
     return rows
 
 
@@ -441,11 +533,14 @@ def render(
     values: Mapping[str, object],
     cursor: int,
     *,
+    page: str | None = None,
     editing: bool = False,
     edit_buffer: str = "",
     error: str | None = None,
+    warning: str | None = None,
     confirm_reset: bool = False,
     confirm_reset_field: str | None = None,
+    confirm_schedule: bool = False,
     width: int | None = None,
     mode: str | None = None,
 ) -> list[str]:
@@ -453,16 +548,19 @@ def render(
 
     ``fields`` is normally :data:`config_schema.FIELDS`, passed explicitly
     (rather than defaulted) so callers — and tests — can prove the renderer
-    is schema-driven by handing it an extended tuple. ``cursor`` is the
-    index into ``fields`` of the highlighted row. When ``editing`` is true,
+    is schema-driven by handing it an extended tuple. ``page`` picks which of
+    them are visible and ``cursor`` is the index of the highlighted row among
+    those (see :func:`page_rows`). When ``editing`` is true,
     that row shows ``edit_buffer`` (the in-progress typed value) instead of
     its stored value. ``error``, if given, is shown as its own line — for
-    displaying a ``config_schema.parse_value`` ``ValueError`` message.
+    displaying a ``config_schema.parse_value`` ``ValueError`` message;
+    ``warning`` is the same for a save that worked but had something to say.
     ``confirm_reset`` adds the yellow "reset everything?" prompt line, so the
     ``D`` key visibly waits for a ``y`` instead of acting on the spot.
     ``confirm_reset_field``, a field key or ``None``, adds the equivalent
     per-field prompt — naming that field and the default it would land on —
-    so ``d`` waits for a ``y`` the same way.
+    so ``d`` waits for a ``y`` the same way. ``confirm_schedule`` asks whether
+    to register the page's missing OS job.
 
     ``mode`` picks the layout and defaults to :func:`_present.layout_mode`
     seeded with ``values.get("layout")`` — an in-progress, uncommitted cycle of
@@ -485,6 +583,14 @@ def render(
     # pinning "wide"/"narrow") still wins outright, same as `_present`'s own
     # `mode or layout_mode()` call sites.
     narrow = (mode or _present.layout_mode(values.get("layout"))) == "narrow"
+    # Read the language off the values being EDITED, not off disk: cycling the
+    # language row has to repaint the menu in that language right away, before
+    # the user commits it with `s`.
+    lang = i18n.resolve_language(values.get("language", i18n.AUTO))
+    rows = page_rows(fields, page)
+    if page is not None and rows:
+        label = rows[0].display_label(lang)
+        title = f"‹ {label}" if narrow else f"{title} › {label}"
     inner = text_width = 0
     if narrow:
         # `_MIN_WIDTH` is a floor that only ever grows the box; the terminals
@@ -494,14 +600,15 @@ def render(
         inner = total - 2
         text_width = inner - 2
         title = elide(title, inner - 3)
-    # Read the language off the values being EDITED, not off disk: cycling the
-    # language row has to repaint the menu in that language right away, before
-    # the user commits it with `s`.
-    lang = i18n.resolve_language(values.get("language", i18n.AUTO))
-    label_width = max((visible_len(f.display_label(lang)) for f in fields), default=0)
+    label_width = max((visible_len(f.display_label(lang)) for f in rows), default=0)
+    # Wide enough for either state of a switch, so the notes beside them line up.
+    noted_width = max(
+        (visible_len(f.display_value(v, lang)) for f in rows if f.note for v in _cycle_options(f) or ()), default=0
+    )
     field_rows: list[str] = []
-    previous_group: str | None = None
-    for index, field in enumerate(fields):
+    # A page is already named in the title; its own group heading would repeat the main list.
+    previous_group: str | None = rows[0].group if page is not None and rows else None
+    for index, field in enumerate(rows):
         if field.group != previous_group and field.group is not None:
             group = field.display_group(lang)
             if narrow:
@@ -509,6 +616,11 @@ def render(
             else:
                 field_rows.append(f"{MAGENTA}{BOLD}{group}{RESET}")
         value = values.get(field.key, field.default)
+        inactive = page is not None and field.key != page and not values.get(page, True)
+        remark = "" if page is not None else _page_summary(field, fields, values)
+        if field.note and (note := field.note(lang)):
+            shown = visible_len(field.display_value(value, lang))
+            remark = " " * (max(noted_width - shown, 0) + 2) + note
         if narrow:
             field_rows.extend(
                 _field_rows_narrow(
@@ -519,6 +631,8 @@ def render(
                     edit_buffer=edit_buffer,
                     lang=lang,
                     width=text_width,
+                    remark=remark,
+                    inactive=inactive,
                 )
             )
         else:
@@ -531,6 +645,8 @@ def render(
                     editing=editing,
                     edit_buffer=edit_buffer,
                     lang=lang,
+                    remark=remark,
+                    inactive=inactive,
                 )
             )
         previous_group = field.group
@@ -540,8 +656,8 @@ def render(
     # Trailing lines as (text, color) rather than pre-colored strings: narrow
     # has to wrap the text and re-apply the color per line (see ``_wrapped``).
     notes: list[tuple[str, str]] = []
-    if fields:
-        cursor_field = fields[cursor]
+    if rows:
+        cursor_field = rows[cursor]
         cursor_value = values.get(cursor_field.key, cursor_field.default)
         if editing:
             # Preview the value being typed, not just the last-committed one,
@@ -567,7 +683,10 @@ def render(
         # box width from a sample table.
         demo = cursor_field.display_preview(cursor_value)
     if confirm_reset:
-        prompt = i18n.t("menu.reset_confirm", lang=lang, default=_RESET_CONFIRM_EN)
+        if page is None:
+            prompt = i18n.t("menu.reset_confirm", lang=lang, default=_RESET_CONFIRM_EN)
+        else:
+            prompt = i18n.t("menu.reset_page_confirm", lang=lang, default=_RESET_PAGE_CONFIRM_EN)
         notes.append((f"⚠ {prompt}", YELLOW))
     if confirm_reset_field is not None:
         pending = next((f for f in fields if f.key == confirm_reset_field), None)
@@ -580,10 +699,18 @@ def render(
                 value=_field_default_display(pending, lang),
             )
             notes.append((f"⚠ {prompt}", YELLOW))
+    if confirm_schedule:
+        prompt = i18n.t("menu.schedule_confirm", lang=lang, default=_SCHEDULE_CONFIRM_EN)
+        notes.append((f"⚠ {prompt}", YELLOW))
+    if warning is not None:
+        notes.append((f"⚠ {warning}", YELLOW))
     if error is not None:
         notes.append((f"⚠ {error}", RED))
     notes.append(("", ""))
-    notes.append((i18n.t("menu.keys", lang=lang, default=_FOOTER_HINT_EN), DIM))
+    if page is None:
+        notes.append((i18n.t("menu.keys", lang=lang, default=_FOOTER_HINT_EN), DIM))
+    else:
+        notes.append((i18n.t("menu.keys_page", lang=lang, default=_PAGE_HINT_EN), DIM))
     if not narrow:
         # ``inner`` is the visible width of everything between the two vertical
         # borders (both the top/bottom dash rule and every content row) — kept
@@ -598,7 +725,7 @@ def render(
             *(visible_len(text) for text, _ in notes),
             *(
                 visible_len(field.display_help(lang, value=values.get(field.key, field.default)))
-                for field in fields
+                for field in rows
             ),
             0,
         )
@@ -619,10 +746,10 @@ def render(
     # cursor onto a field whose help wraps one line further does not resize the
     # box (the pre-wrap renderer reserved this horizontally instead).
     reserve = 0
-    if not narrow and fields:
+    if not narrow and rows:
         reserve = max(
             len(wrap(field.display_help(lang, value=values.get(field.key, field.default)), text_width))
-            for field in fields
+            for field in rows
         )
     for position, (text, color) in enumerate(notes):
         if not text:
@@ -670,10 +797,15 @@ class MenuState:
     test can compare whole states instead of poking at attributes."""
 
     values: Mapping[str, object]
+    #: Index into the VISIBLE rows (:func:`page_rows`), not into all the fields.
     cursor: int = 0
+    #: Key of the row whose page is open; ``None`` on the main list.
+    page: str | None = None
     editing: bool = False
     edit_buffer: str = ""
     error: str | None = None
+    #: What the last save warned about; stays up until the next save.
+    warning: str | None = None
     #: A change just landed in ``values`` and is waiting to be written. Set by
     #: every committing transition (autosave), cleared by :func:`_save`.
     pending_save: bool = False
@@ -685,6 +817,9 @@ class MenuState:
     #: nothing-has-changed-yet rule as ``confirm_reset`` — any other key just
     #: drops it.
     confirm_reset_field: str | None = None
+    #: The page just opened is on but its OS job is missing; ``y`` registers it.
+    #: Set by :func:`run_menu`, the only place that may ask the OS.
+    confirm_schedule: bool = False
     quitting: bool = False
     #: Keys whose value the USER actually changed this session — the ONLY keys
     #: a save may write. ``values`` is a snapshot taken when the menu opened,
@@ -863,9 +998,24 @@ def _step_confirm_reset_field(
     return replace(_reset_field(state, field), confirm_reset_field=None)
 
 
+def _step_confirm_schedule(state: MenuState, event: kr.KeyEvent) -> MenuState:
+    """Answer the "not scheduled yet" prompt: ``y`` saves the page's switch
+    again, which registers its job; ANYTHING else just drops the prompt."""
+    state = replace(state, confirm_schedule=False)
+    if state.page is None or not (event.key is kr.Key.CHAR and event.char in ("y", "Y")):
+        return state
+    return replace(state, touched=state.touched | {state.page}, pending_save=True)
+
+
 def _step_browsing(
-    state: MenuState, event: kr.KeyEvent, fields: Sequence[config_schema.Field]
+    state: MenuState, event: kr.KeyEvent, all_fields: Sequence[config_schema.Field]
 ) -> MenuState:
+    fields = page_rows(all_fields, state.page)
+    if state.page is not None and (
+        event.key is kr.Key.ESCAPE or (event.key is kr.Key.CHAR and event.char == "q")
+    ):
+        opener = [f.key for f in page_rows(all_fields)].index(state.page)
+        return replace(state, page=None, cursor=opener, error=None)
     if event.key is kr.Key.CHAR and event.char == "D":
         return replace(state, confirm_reset=True, error=None)
     if not fields:
@@ -882,11 +1032,13 @@ def _step_browsing(
         return replace(state, cursor=(state.cursor - 1) % len(fields), error=None)
     if event.key is kr.Key.DOWN:
         return replace(state, cursor=(state.cursor + 1) % len(fields), error=None)
-    if event.key is kr.Key.RIGHT:
+    if event.key is kr.Key.RIGHT or (event.key is kr.Key.CHAR and event.char == " "):
         return _cycled(state, field, 1)
     if event.key is kr.Key.LEFT:
         return _cycled(state, field, -1)
     if event.key is kr.Key.ENTER:
+        if state.page is None and any(f.page == field.key for f in all_fields):
+            return replace(state, page=field.key, cursor=0, error=None)
         if _cycle_options(field) is not None:
             return _cycled(state, field, 1)
         return replace(
@@ -914,13 +1066,17 @@ def step(
             editing=False,
             confirm_reset=False,
             confirm_reset_field=None,
+            confirm_schedule=False,
         )
+    if state.confirm_schedule:
+        return _step_confirm_schedule(state, event)
     if state.confirm_reset:
-        return _step_confirm_reset(state, event, fields)
+        # The main list resets everything, what its pages hold included.
+        return _step_confirm_reset(state, event, fields if state.page is None else page_rows(fields, state.page))
     if state.confirm_reset_field is not None:
         return _step_confirm_reset_field(state, event, fields)
     if state.editing:
-        return _step_editing(state, event, fields[state.cursor])
+        return _step_editing(state, event, page_rows(fields, state.page)[state.cursor])
     return _step_browsing(state, event, fields)
 
 
@@ -956,16 +1112,23 @@ def run_menu(
                         fields,
                         state.values,
                         state.cursor,
+                        page=state.page,
                         editing=state.editing,
                         edit_buffer=state.edit_buffer,
                         error=state.error,
+                        warning=state.warning,
                         confirm_reset=state.confirm_reset,
                         confirm_reset_field=state.confirm_reset_field,
+                        confirm_schedule=state.confirm_schedule,
                     ),
                     out,
                     painted,
                 )
+                left = state.page
                 state = step(state, read(), fields)
+                if state.page is not None and left is None:
+                    opener = page_rows(fields, state.page)[0]
+                    state = replace(state, confirm_schedule=_unscheduled(opener, state.values))
                 if state.pending_save:
                     state = _save(state, saver)
                 if state.quitting:
@@ -977,6 +1140,9 @@ def run_menu(
                 failure = saver.take_error()
                 if failure is not None:
                     state = replace(state, error=failure)
+                warning = saver.take_warning()
+                if warning is not None:
+                    state = replace(state, warning=warning)
         except KeyboardInterrupt:
             # cbreak leaves ISIG on, so a real Ctrl-C arrives as a signal
             # rather than as a decodable byte — same exit as pressing `q`.
@@ -984,6 +1150,8 @@ def run_menu(
         finally:
             out.write("\n")  # step off the frame's last line (see _present.repaint)
     failure = saver.close()
+    if warning := saver.take_warning():
+        log_yellow(f"⚠️  {warning}")
     if failure is not None:
         # The last write did not land and there is no frame left to show it on.
         log_red(f"❌ {failure}")
@@ -997,7 +1165,7 @@ def _save(state: MenuState, saver: _Saver) -> MenuState:
     # terminal's write, secrets included.
     updates = {key: state.values[key] for key in state.touched if key in state.values}
     saver.submit(updates)
-    return replace(state, pending_save=False, touched=frozenset())
+    return replace(state, pending_save=False, touched=frozenset(), warning=None)
 
 
 # ── non-TTY numbered fallback ───────────────────────────────────────────────
@@ -1049,7 +1217,7 @@ def fallback_menu(title: str, fields: Sequence[config_schema.Field] = config_sch
     budget = _present.narrow_width() if narrow else 0
     print(f"{BOLD}{title}{RESET}")
     for index, field in enumerate(fields, start=1):
-        label = field.display_label()
+        label = ("↳ " if field.page else "") + field.display_label()
         if not narrow:
             print(f"  {index}) {label}: {_format_value(field, cfg.get(field.key, field.default))}")
             continue

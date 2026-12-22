@@ -17,7 +17,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -670,6 +670,50 @@ def run(cmd: Sequence[str], **kwargs) -> subprocess.CompletedProcess[str]:
     """Thin wrapper around subprocess.run that uses text=True by default."""
     kwargs.setdefault("text", True)
     return subprocess.run(cmd, **kwargs)
+
+
+# ── update jobs (auto_update, cli_update) ────────────────────────────────────
+
+LOG_MAX_BYTES = 512 * 1024
+# Longest sleep between a job's wake-ups, whatever its interval: how soon an
+# offline boot is retried. Also keeps the cron fallback under its 59-minute limit.
+MAX_TICK_SEC = 15 * 60
+
+
+def append_log(path: Path, text: str) -> None:
+    """Append one timestamped line; past the size cap the old log moves to ``.1`` first."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists() and path.stat().st_size > LOG_MAX_BYTES:
+        os.replace(path, path.with_name(path.name + ".1"))
+    with path.open("a", encoding="utf-8") as log:
+        log.write(f"{datetime.now().astimezone().isoformat(timespec='seconds')} {text}\n")
+
+
+def run_logged(
+    cmd: Sequence[str], log_path: Path, *, timeout: float, env: Mapping[str, str] | None = None
+) -> int | None:
+    """Run *cmd* unattended with its output in the log: its exit code, or None if it
+    is still going at the limit. It is never killed: half an install is worse than a slow one."""
+    with log_path.open("ab") as log:
+        child = subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,  # re-registering an OS job kills that job's process group
+            env={**os.environ, "PYTHONIOENCODING": "utf-8", **(env or {})},
+        )
+    try:
+        return child.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return None
+
+
+def check_due(checked: object, now: float, interval_sec: float, tick_sec: float) -> bool:
+    """Whether a job that last ran at *checked* should run now, however many runs it missed."""
+    if not isinstance(checked, (int, float)) or checked > now:  # never, or the clock moved back
+        return True
+    return now - checked >= interval_sec - tick_sec / 2  # a tick may land a little early
 
 
 # ── macOS keychain ───────────────────────────────────────────────────────────

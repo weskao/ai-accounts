@@ -487,9 +487,14 @@ def _recover(state: dict) -> bool:
 # ── integrations ─────────────────────────────────────────────────────────────
 
 def _integrations_present() -> dict[str, bool]:
-    from . import autoswitch_hooks, autoswitch_timer
+    from . import auto_update, autoswitch_hooks, autoswitch_timer, cli_update
 
-    return {"timer": autoswitch_timer.status() == "installed", "hooks": autoswitch_hooks.any_installed()}
+    return {
+        "timer": autoswitch_timer.status() == "installed",
+        "hooks": autoswitch_hooks.any_installed(),
+        "auto-update": autoswitch_timer.status(auto_update.JOB) == "installed",
+        "cli-update": autoswitch_timer.status(cli_update.JOB) == "installed",
+    }
 
 
 def record_integrations(status: str, problems: list[str] | None = None) -> None:
@@ -544,7 +549,9 @@ def _owns(state: dict) -> bool:
         return True
     owner = (state.get("integrations") or {}).get("executable")
     if owner:
-        return owner == sys.executable or not Path(str(owner)).exists()
+        path, here = Path(str(owner)), Path(sys.executable)
+        # One install runs as bin/python or bin/python3; a venv's own folder tells installs apart.
+        return not path.exists() or (path.parent == here.parent and path.samefile(here))
     return _is_path_runtime()
 
 
@@ -569,9 +576,11 @@ def _repair(state: dict, *, quiet: bool) -> int:
     """Re-install whichever managed integrations are present, then verify them.
 
     Absent ones stay absent: the user never set them up or removed them, and
-    a repair must not enable a feature without consent.
+    a repair must not enable a feature without consent. The AI CLI update job is
+    the exception: its setting is on by default, so it follows that setting
+    wherever another background job already runs, and nowhere else.
     """
-    from . import autoswitch_hooks, autoswitch_timer
+    from . import auto_update, autoswitch_hooks, autoswitch_timer, cli_update
     from .providers import PROVIDERS
 
     present = _integrations_present()
@@ -599,6 +608,19 @@ def _repair(state: dict, *, quiet: bool) -> int:
                     problems.append(i18n.t("migrate.integrations.timer_failed", _lang()))
                 elif u.IS_MACOS and (folder := autoswitch_timer._tcc_blocked_source()):
                     problems.append(i18n.t("migrate.integrations.tcc", _lang(), folder=folder))
+        # Not during an auto-update: that job is running this, and re-registering
+        # it would unload the run before it can report how the update went. It
+        # does this itself once it has (auto_update._apply_new_job).
+        if present.get("auto-update") and not os.environ.get(BACKGROUND_ENV):
+            try:
+                auto_update.sync()
+            except Exception as exc:  # noqa: BLE001 - CalledProcessError, OSError
+                problems.append(f"auto-update: {exc}")
+        try:
+            cli_update.sync()
+            present["cli-update"] = autoswitch_timer.status(cli_update.JOB) == "installed"
+        except Exception as exc:  # noqa: BLE001 - CalledProcessError, OSError
+            problems.append(f"cli-update: {exc}")
         status = "failed" if problems else "ok"
         if not problems:
             done = [name for name, on in present.items() if on]
