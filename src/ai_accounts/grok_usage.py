@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from typing import Any, Final
 
 from ._utils import clamp_percent, no_redirect_opener, parse_iso_epoch
-from .usage_format import UsageWindow, capitalize_first, format_unix_time_compact
+from .usage_format import UsageWindow, capitalize_first, updated_text
 
 BILLING_URL: Final = "https://cli-chat-proxy.grok.com/v1/billing?format=credits"
 USER_URL: Final = "https://cli-chat-proxy.grok.com/v1/user?include=subscription"
@@ -204,6 +204,8 @@ def _format_error(error: str) -> str:
 
 
 def format_refreshed_at(snapshot: UsageSnapshot) -> str:
-    if snapshot.error:
-        return _format_error(snapshot.error)
-    return format_unix_time_compact(snapshot.refreshed_at)
+    if not snapshot.error:
+        return updated_text(snapshot.refreshed_at, None)
+    # A failed billing call is still stamped when the plan lookup worked: not a reading's time.
+    read_at = snapshot.refreshed_at if snapshot.weekly or snapshot.build else None
+    return updated_text(read_at, _format_error(snapshot.error))

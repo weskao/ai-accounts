@@ -22,7 +22,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import autoswitch, i18n, profile_secrets, usage_format
+from . import autoswitch, i18n, profile_secrets, usage_cache, usage_format
 from . import config_menu as cm
 from ._present import (
     _ANSI_RE as _ANSI_RE,
@@ -1055,6 +1055,12 @@ def cmd_list(*, fetch_usage: bool = True, only_active: bool = False, json_output
             )
     else:
         usages = [empty_usage] * len(profile_claims)
+
+    last = usage_cache.with_last_readings(
+        "codex", [(p, _identity_key(c), usage) for (p, c), usage in zip(profile_claims, usages)]
+    )
+    # --json stays live-only: quota_reset compares its readings to detect a reset.
+    usages = usages if json_output else last
 
     # The usage response reflects subscription changes made since token issuance.
     profile_claims = [

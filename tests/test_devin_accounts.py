@@ -5,6 +5,7 @@ import json
 import os
 import stat
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -356,6 +357,20 @@ class DevinAccountsTests(unittest.TestCase):
         for needle in ("PROFILE", "1D USED", "1W USED", "STATE", "Pro", "40%", "70%", "ACTIVE"):
             self.assertIn(needle, text)
         self.assertNotIn("key-aaaa-1111-secret", text)
+
+    def test_list_keeps_the_last_reading_when_rate_limited(self) -> None:
+        now = int(time.time())
+        good = du.UsageSnapshot(None, UsageWindow(73, now + 86400, 10080), "Pro", "person@example.com", now, None)
+        out = io.StringIO()
+        with mock.patch.object(du, "fetch_usage", side_effect=[good, good, _failed("HTTP 429 from usage endpoint")]):
+            self._save("personal", "key-aaaa-1111-secret")  # save asks for the email, which names the account
+            with redirect_stdout(io.StringIO()):
+                da.cmd_list()
+            with redirect_stdout(out):
+                da.cmd_list()
+        row = next(line for line in _ANSI_RE.sub("", out.getvalue()).splitlines() if "personal" in line)
+        self.assertIn("73%", row)
+        self.assertIn(" · ERR 429", row)
 
     def test_list_marks_other_profile_of_the_active_account_same_acct(self) -> None:
         self._save("work", "key-bbbb-2222-secret")

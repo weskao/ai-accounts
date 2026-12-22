@@ -29,7 +29,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Final
 
-from . import autoswitch, claude_usage, i18n
+from . import autoswitch, claude_usage, i18n, usage_cache
 from . import config_menu as cm
 from . import profile_secrets as ps
 from ._present import (
@@ -871,12 +871,17 @@ def cmd_list(*, fetch_usage: bool = True, only_active: bool = False, json_output
         print(f"{DIM}   Add one with: claude-accounts save <profile_name>{RESET}", file=sys.stderr)
         return 0
 
-    active_profile = _active_profile()
+    active_oauth = _read_active_oauth()
+    active_profile = _active_profile(active_oauth)
     empty_usage = claude_usage.UsageSnapshot(None, None, None, None, None)
 
     # Read each profile's oauth/claims once; both the parallel fetch and the row
-    # build below reuse it.
-    profile_oauth = [(p, _read_profile_oauth(p) or {}) for p in profiles]
+    # build below reuse it. The active one uses the live login: Claude Code rotates
+    # that token by itself, which kills the saved copy.
+    live_oauth = active_oauth if active_oauth and active_oauth.get("accessToken") else None
+    profile_oauth = [
+        (p, (live_oauth if p == active_profile else None) or _read_profile_oauth(p) or {}) for p in profiles
+    ]
     if only_active:
         if active_profile is None:
             if json_empty_list(json_output):
@@ -912,6 +917,24 @@ def cmd_list(*, fetch_usage: bool = True, only_active: bool = False, json_output
     else:
         usages = [empty_usage] * len(profiles)
 
+    # Stored snapshot wins (captured when .claude.json provably matched). Live
+    # identity is only a fallback for an active profile with none yet — a
+    # pre-feature profile backfills on next save.
+    # ponytail: live fallback can misattribute if switched-without-relaunch;
+    # self-corrects on next save/login-switch.
+    identities = []
+    for profile_path, _oauth in profile_oauth:
+        identity = _read_profile_identity(profile_path)
+        if identity is None and profile_path == active_profile:
+            identity = _read_active_identity()
+        identities.append(identity)
+    emails = [(identity or {}).get("email") for identity in identities]
+    last = usage_cache.with_last_readings(
+        "claude", [(p, email, usage) for (p, _o), email, usage in zip(profile_oauth, emails, usages)]
+    )
+    # --json stays live-only: quota_reset compares its readings to detect a reset.
+    usages = usages if json_output else last
+
     if json_output:
         entries = [
             {
@@ -938,20 +961,7 @@ def cmd_list(*, fetch_usage: bool = True, only_active: bool = False, json_output
         print(json.dumps(entries))
         return 0
 
-    # Stored snapshot wins (captured when .claude.json provably matched). Live
-    # identity is only a fallback for an active profile with none yet — a
-    # pre-feature profile backfills on next save.
-    # ponytail: live fallback can misattribute if switched-without-relaunch;
-    # self-corrects on next save/login-switch.
-    identities = []
-    for profile_path, _oauth in profile_oauth:
-        identity = _read_profile_identity(profile_path)
-        if identity is None and profile_path == active_profile:
-            identity = _read_active_identity()
-        identities.append(identity)
-    states = state_cells(
-        [(p, (i or {}).get("email")) for (p, _o), i in zip(profile_oauth, identities)], {active_profile}
-    )
+    states = state_cells(list(zip([p for p, _o in profile_oauth], emails)), {active_profile})
 
     rows = []
     for (profile_path, oauth), usage, identity, status in zip(profile_oauth, usages, identities, states):

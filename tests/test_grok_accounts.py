@@ -5,6 +5,7 @@ import json
 import os
 import stat
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -308,6 +309,25 @@ class GrokAccountsTests(unittest.TestCase):
             json.loads(output.getvalue()),
             [{"name": "personal", "active": False, "usage": None, "no_quota_api": True}],
         )
+
+    def test_list_keeps_the_last_reading_when_rate_limited(self) -> None:
+        self.assertTrue(ga._write_json(self.account_dir / "personal.json", _auth()))
+        now = int(time.time())
+        good = gu.UsageSnapshot(UsageWindow(73, now + 86400, 10080), None, "SuperGrok", None, now, None)
+        limited = gu.UsageSnapshot(None, None, None, None, None, "HTTP 429 from usage endpoint")
+        output = io.StringIO()
+        with mock.patch.object(gu, "fetch_usage", side_effect=[good, limited]):
+            with redirect_stdout(io.StringIO()):
+                ga.cmd_list()
+            with redirect_stdout(output):
+                ga.cmd_list()
+        row = next(line for line in _ANSI_RE.sub("", output.getvalue()).splitlines() if "personal" in line)
+        self.assertIn("73%", row)
+        self.assertIn(" · ERR 429", row)
+
+    def test_updated_shows_no_time_when_only_the_plan_lookup_worked(self) -> None:
+        plan_only = gu.UsageSnapshot(None, None, "SuperGrok", None, int(time.time()), "HTTP 429 from usage endpoint")
+        self.assertEqual(gu.format_refreshed_at(plan_only), "ERR 429")
 
     def test_usage_json_empty_array_when_no_active_profile(self) -> None:
         self.assertTrue(ga._write_json(self.account_dir / "saved.json", _auth()))

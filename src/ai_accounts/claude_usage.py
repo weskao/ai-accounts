@@ -23,7 +23,7 @@ from .usage_format import (
     ResetVouchers,
     UsageWindow,
     format_elapsed,
-    format_unix_time_compact,
+    updated_text,
 )
 from .usage_format import parse_iso8601 as _parse_iso8601
 
@@ -259,7 +259,8 @@ def fetch_usage(
 def _format_error(error: str) -> str:
     if error.startswith("HTTP "):
         retry = re.search(r"retry after (\d+)s", error)
-        after = f" · {format_elapsed(int(retry.group(1)))}" if retry else ""
+        # Anthropic often sends "Retry-After: 0" while still limiting: no wait time to show.
+        after = f" · {format_elapsed(int(retry.group(1)))}" if retry and int(retry.group(1)) else ""
         return "ERR " + error.split()[1] + after
     if error == "network error":
         return "ERR network"
@@ -269,6 +270,4 @@ def _format_error(error: str) -> str:
 
 
 def format_refreshed_at(snapshot: UsageSnapshot) -> str:
-    if snapshot.error:
-        return _format_error(snapshot.error)
-    return format_unix_time_compact(snapshot.refreshed_at)
+    return updated_text(snapshot.refreshed_at, _format_error(snapshot.error) if snapshot.error else None)

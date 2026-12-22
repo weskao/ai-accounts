@@ -11,6 +11,7 @@ import unittest
 import urllib.error
 import urllib.request
 from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
@@ -272,6 +273,11 @@ class WireFormatTests(unittest.TestCase):
             self.assertIsNone(ca._fetch_identity("tok"))
         self.assertIsNone(ca._fetch_identity(None))
 
+    def test_usage_429_without_a_wait_time_shows_none(self) -> None:
+        err = urllib.error.HTTPError(cu.USAGE_URL, 429, "Too Many", {"Retry-After": "0"}, io.BytesIO(b"{}"))
+        with mock.patch.object(cu.urllib.request, "urlopen", side_effect=err):
+            self.assertEqual(cu.format_refreshed_at(cu.fetch_usage("t")), "ERR 429")
+
     def test_usage_429_reports_when_the_rate_limit_clears(self) -> None:
         err = urllib.error.HTTPError(cu.USAGE_URL, 429, "Too Many", {"Retry-After": "3351"}, io.BytesIO(b"{}"))
         with mock.patch.object(urllib.request, "urlopen", side_effect=err):
@@ -354,10 +360,10 @@ class _HomeMixin(unittest.TestCase):
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             return function(*args)
 
-    def capture(self, function, *args) -> tuple[int, str, str]:
+    def capture(self, function, *args, **kwargs) -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
-            result = function(*args)
+            result = function(*args, **kwargs)
         return result, out.getvalue(), err.getvalue()
 
 
@@ -537,6 +543,46 @@ class ProfileCommandTests(_HomeMixin):
         self.assertIn("5H USED", text)
         self.assertIn("1W USED", text)
         self.assertEqual(text.count("ACTIVE"), 1)
+
+    def _active_profile_with_email(self, saved: dict, live: dict) -> None:
+        (self.home / "accounts" / "active.json").write_text(
+            json.dumps({"claudeAiOauth": saved, "aiAccountsAccount": {"email": "user@example.com"}}),
+            encoding="utf-8",
+        )
+        self.set_active(live)
+        self.mark_current("active")
+
+    def test_list_keeps_the_last_reading_when_the_active_account_is_rate_limited(self) -> None:
+        oauth = _oauth(access="at-a", refresh="rt-a")
+        self._active_profile_with_email(oauth, oauth)
+        now = int(time.time())
+        good = cu.UsageSnapshot(
+            cu.UsageWindow(45, now + 3600, 300), cu.UsageWindow(98, now + 86400, 10080), "Max", now, None
+        )
+        limited = cu.UsageSnapshot(None, None, "Max", None, "HTTP 429 from usage endpoint")
+        with mock.patch.object(cu, "fetch_usage", side_effect=[good, limited, limited]):
+            self.capture(ca.cmd_list, json_output=True)  # what the timer runs also feeds the table
+            _, output, _ = self.capture(ca.cmd_list)
+            _, as_json, _ = self.capture(ca.cmd_list, json_output=True)
+        row = next(line for line in ca._ANSI_RE.sub("", output).splitlines() if " active " in line)
+        self.assertIn("45%", row)
+        self.assertIn("98%", row)
+        self.assertIn(f"{datetime.fromtimestamp(now):%H:%M} · ERR 429", row)
+        # --json stays live-only: quota-reset detection must not take an old reading for a new one.
+        self.assertIsNone(json.loads(as_json)[0]["usage"]["weekly"])
+
+    def test_list_queries_the_active_account_with_the_live_token(self) -> None:
+        # Claude Code rotates the live token by itself, so the saved copy goes dead.
+        self._active_profile_with_email(
+            _oauth(access="at-saved", refresh="rt-saved"), _oauth(access="at-live", refresh="rt-live")
+        )
+        ca._config_json().write_text(
+            json.dumps({"oauthAccount": {"emailAddress": "user@example.com"}}), encoding="utf-8"
+        )
+        empty = cu.UsageSnapshot(None, None, None, None, None)
+        with mock.patch.object(cu, "fetch_usage", return_value=empty) as fetch:
+            self.capture(ca.cmd_list)
+        self.assertEqual([call.args[0] for call in fetch.call_args_list], ["at-live"])
 
     def test_list_marks_other_profile_of_the_active_account_same_acct(self) -> None:
         oauth = _oauth(access="at-a", refresh="rt-a")

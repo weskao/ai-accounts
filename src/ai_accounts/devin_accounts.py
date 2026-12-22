@@ -11,7 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from . import autoswitch, devin_usage, i18n, profile_secrets
+from . import autoswitch, devin_usage, i18n, profile_secrets, usage_cache
 from . import config_menu as cm
 from ._present import (
     accounts_table,
@@ -411,6 +411,10 @@ def cmd_list(*, only_active: bool = False, json_output: bool = False) -> int:
         usages = fetch_parallel(
             profiles, _fetch_profile, spinner, "Fetching Devin quota…", labels=[p.stem for p in profiles]
         )
+    emails = [usage.email or _identity_label(path) for path, usage in zip(profiles, usages)]
+    last = usage_cache.with_last_readings("devin", list(zip(profiles, emails, usages)))
+    # --json stays live-only: quota_reset compares its readings to detect a reset.
+    usages = usages if json_output else last
 
     if json_output:
         entries: list[JsonDict] = []
@@ -433,7 +437,6 @@ def cmd_list(*, only_active: bool = False, json_output: bool = False) -> int:
         print(json.dumps(entries))
         return 0
 
-    emails = [usage.email or _identity_label(path) for path, usage in zip(profiles, usages)]
     states = state_cells(list(zip(profiles, emails)), {active})
     rows = []
     for path, usage, email, state in zip(profiles, usages, emails, states):

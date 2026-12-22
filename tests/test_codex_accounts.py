@@ -1712,6 +1712,21 @@ class UsageRequestTests(_CodexHomeMixin):
         self.assertEqual(self.saved(active_profile), json.loads(live_text))
         self.assertEqual(self.saved(duplicate_profile), dupe_auth)
 
+    def test_list_keeps_the_last_reading_when_the_active_account_is_rate_limited(self):
+        auth = _auth_payload("acct-a", "a@x.com", refresh_token="rt-a")
+        self.write_auth(auth)
+        self.write_profile("active", auth)
+        now = int(time.time())
+        good = usage_format.UsageSnapshot(None, usage_format.UsageWindow(73, now + 86400, 10080), now, None)
+        limited = usage_format.UsageSnapshot(None, None, None, "HTTP 429 from usage endpoint")
+        with mock.patch.object(ca, "_read_keychain_auth", return_value=None), \
+                mock.patch.object(usage_format, "fetch_usage", side_effect=[good, limited]):
+            self.run_capture(ca.cmd_list)
+            _rc, out, _err = self.run_capture(ca.cmd_list)
+        row = next(line for line in ca._ANSI_RE.sub("", out).splitlines() if " active " in line)
+        self.assertIn("73%", row)
+        self.assertIn(" · ERR 429", row)
+
     def test_usage_shows_only_active_profile(self):
         active = _auth_payload("acct-a", "a@x.com", refresh_token="rt-a", plan="team")
         self.write_auth(active)

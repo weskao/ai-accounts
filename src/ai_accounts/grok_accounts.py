@@ -13,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from . import autoswitch, grok_usage, i18n, profile_secrets
+from . import autoswitch, grok_usage, i18n, profile_secrets, usage_cache
 from . import config_menu as cm
 from ._present import (
     accounts_table,
@@ -545,6 +545,12 @@ def cmd_list(
             )
     else:
         readings = [(_load_profile_metadata(path), empty) for path in profiles]
+    last = usage_cache.with_last_readings(
+        "grok", [(path, _account_key(payload), usage) for path, (payload, usage) in zip(profiles, readings)]
+    )
+    # --json stays live-only: quota_reset compares its readings to detect a reset.
+    if not json_output:
+        readings = [(payload, usage) for (payload, _live), usage in zip(readings, last)]
 
     if json_output:
         entries = []
