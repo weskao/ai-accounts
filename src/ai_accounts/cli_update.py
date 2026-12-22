@@ -270,6 +270,8 @@ def run_once(now: float | None = None) -> int:
 def _trusted_folder(folder: str) -> bool:
     """Whether the job may run programs from this entry of the saved PATH: not one
     that depends on the working directory, belongs to a project, or anyone can write."""
+    # shortcut: owners and parent folders are not checked, so this trusts what the user's
+    # own shell already runs; check them if the PATH ever comes from anywhere else.
     path = Path(folder)
     if not path.is_absolute() or "node_modules" in path.parts or (path.parent / "pyvenv.cfg").is_file():
         return False
