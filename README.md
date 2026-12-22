@@ -87,7 +87,6 @@ Update, or uninstall:
 
 ```sh
 ai-accounts update          # install the newest release tag (no prompts)
-ai-accounts config set auto_update true    # or let it update itself, see "Automatic updates"
 ai-accounts config set auto_update false   # before uninstalling: removes its scheduled job
 ai-accounts config set cli_update false    # same for the AI CLI updates
 uv tool uninstall ai-accounts
@@ -121,17 +120,22 @@ manual step is required, also when you skip several releases.
 
 ### Automatic updates
 
-Off by default. Turn it on in `ai-accounts config` ("Update ai-accounts
-automatically" and "Version check interval" under General), or with:
+**On by default**, checking once an hour. Change it in `ai-accounts config` ("Update
+ai-accounts automatically" and "Version check interval" under General), or with:
 
 ```sh
-ai-accounts config set auto_update true
+ai-accounts config set auto_update false          # off; removes the scheduled job
+ai-accounts config set auto_update true           # on, and schedule it on this computer now
 ai-accounts config set auto_update_interval 30m   # 1m 5m 15m 30m 1h 3h 6h 12h 1d (default 1h)
 ```
 
-This registers a scheduled job of its own (`com.ai_accounts.autoupdate`),
-independent of the auto-switch timer; turning it off removes the job.
+It is a scheduled job of its own (`com.ai_accounts.autoupdate`), independent of the
+auto-switch timer.
 
+- **When it starts.** `ai-accounts autoswitch setup` and an upgrade of a computer
+  that already runs an ai-accounts job or hook schedule it. Anywhere else nothing
+  runs until you use the last command above. The first check comes one interval
+  after that, which leaves time to turn it off.
 - **Missed checks do not pile up.** The job runs at login/boot and looks at when
   the last check succeeded: after two hours powered off, a 30-minute interval
   still means one check and at most one update. Without network nothing is
@@ -272,10 +276,10 @@ setup` takes them over on purpose. Diagnostic commands (`migrate`, `doctor`,
 
 **Repair never enables anything you did not set up.** Hooks are re-installed
 only if at least one ai-accounts Stop hook exists, and the timer only if it is
-registered: after `ai-accounts uninstall-timer` it stays off. The auto-update job
-follows the same rule. The one exception is the AI CLI update job, whose setting is
-on by default: it is registered wherever another ai-accounts job or hook is already
-installed, unless you turned `cli_update` off. Existing unrelated
+registered: after `ai-accounts uninstall-timer` it stays off. The exception is the
+two update jobs, whose settings are on by default: each is registered wherever another
+ai-accounts job or hook is already installed, unless you turned `auto_update` or
+`cli_update` off. Existing unrelated
 hooks, every config flag and the timer interval are preserved. The hook
 installer manages Codex, Claude and Antigravity Stop hooks; the timer covers
 the rest. A missing vendor CLI (`claude`, `codex`, `grok`, …) is reported,

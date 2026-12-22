@@ -476,7 +476,7 @@ class DoctorOutputTest(unittest.TestCase):
             with redirect_stdout(as_json):
                 doctor.run_doctor(True)
         self.assertIn("ai-accounts auto-update: ", _plain(table.getvalue()))
-        self.assertEqual(json.loads(as_json.getvalue())["auto_update"]["detail"], "off")
+        self.assertEqual(json.loads(as_json.getvalue())["auto_update"]["ok"], True)
         self.assertIn("AI CLI auto-update: ", _plain(table.getvalue()))
         self.assertIn("on", json.loads(as_json.getvalue())["cli_update"]["detail"])
 

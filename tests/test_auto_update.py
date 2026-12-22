@@ -87,8 +87,8 @@ def log_text() -> str:
 # ── when it checks ───────────────────────────────────────────────────────────
 
 
-def test_it_is_off_until_the_user_turns_it_on(world):
-    assert aw.DEFAULTS["auto_update"] is False
+def test_it_is_on_by_default_and_does_nothing_once_turned_off(world):
+    assert aw.DEFAULTS["auto_update"] is True
     aw.save_config({"auto_update": False})
     au.run_once(T0)
     assert (world.checks, world.updates) == (0, 0)
@@ -467,6 +467,25 @@ def save(updates):
     config_menu._save_config(updates)
 
 
+def test_a_new_job_waits_one_interval_so_it_can_still_be_turned_off(jobs, monkeypatch):
+    checks = []
+    monkeypatch.setattr(update_kit, "latest_tag", lambda *a, **k: checks.append(1) or "v0.0.1")
+    monkeypatch.setattr(au.time, "time", lambda: T0)
+    au.sync()  # nothing chosen: on by default, every hour
+    au.run_once(T0 + 30 * MIN)
+    assert checks == []
+    au.run_once(T0 + HOUR)
+    assert checks == [1]
+
+
+def test_registering_the_job_again_does_not_restart_its_clock(jobs, monkeypatch):
+    monkeypatch.setattr(au.time, "time", lambda: T0)
+    au.sync()
+    monkeypatch.setattr(au.time, "time", lambda: T0 + 30 * MIN)
+    au.sync()
+    assert json.loads(au.state_path().read_text(encoding="utf-8"))["checked_at"] == T0
+
+
 def test_turning_it_on_and_off_adds_and_removes_the_job(jobs):
     save({"auto_update": True})
     save({"auto_update_interval": "5m"})
@@ -475,6 +494,7 @@ def test_turning_it_on_and_off_adds_and_removes_the_job(jobs):
 
 
 def test_changing_the_frequency_while_off_registers_nothing(jobs):
+    save({"auto_update": False})
     save({"auto_update_interval": "5m"})
     save({"layout": "narrow"})
     assert jobs.calls == []

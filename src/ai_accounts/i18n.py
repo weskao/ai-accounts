@@ -418,7 +418,7 @@ MESSAGES: dict[str, dict[str, str]] = {
     },
     "config.auto_update_interval.label": {"zh-TW": "↳ 版本檢查間隔"},
     "config.auto_update_interval.help": {
-        "zh-TW": "多久檢查一次 ai-accounts 新版本，只在上方的版本自動更新開啟時有作用。"
+        "zh-TW": "多久檢查一次 ai-accounts 新版本，只在上方的版本自動更新開啟時有作用。排程建立後，經過一個間隔才會第一次檢查。"
     },
     "config.cli_update.label": {"zh-TW": "AI CLI 自動更新"},
     "config.cli_update.help": {

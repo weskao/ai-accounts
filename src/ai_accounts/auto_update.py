@@ -67,11 +67,19 @@ def tick_sec() -> int:
 
 
 def sync() -> None:
-    """Make the OS job match the settings: registered while on, gone while off."""
-    if aw.config_flag("auto_update", aw.stored_config()):
-        at.install(tick_sec(), JOB)
-    elif at.status(JOB) == "installed":
-        at.uninstall(JOB)
+    """Make the OS job match the settings: registered while on, gone while off.
+
+    A job that is new here starts its clock now, so nothing is installed until one
+    interval later: the setting is on by default and can still be turned off.
+    """
+    present = at.status(JOB) == "installed"
+    if not aw.config_flag("auto_update", aw.stored_config()):
+        if present:
+            at.uninstall(JOB)
+        return
+    if not present:
+        u.atomic_write_json(state_path(), {**aw._read_json(state_path()), "checked_at": time.time()})
+    at.install(tick_sec(), JOB)
 
 
 def _reason_to_wait(latest: str, state: dict, now: float) -> str | None:

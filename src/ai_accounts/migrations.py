@@ -576,8 +576,8 @@ def _repair(state: dict, *, quiet: bool) -> int:
     """Re-install whichever managed integrations are present, then verify them.
 
     Absent ones stay absent: the user never set them up or removed them, and
-    a repair must not enable a feature without consent. The AI CLI update job is
-    the exception: its setting is on by default, so it follows that setting
+    a repair must not enable a feature without consent. The two update jobs are
+    the exception: their settings are on by default, so each follows its setting
     wherever another background job already runs, and nowhere else.
     """
     from . import auto_update, autoswitch_hooks, autoswitch_timer, cli_update
@@ -611,9 +611,10 @@ def _repair(state: dict, *, quiet: bool) -> int:
         # Not during an auto-update: that job is running this, and re-registering
         # it would unload the run before it can report how the update went. It
         # does this itself once it has (auto_update._apply_new_job).
-        if present.get("auto-update") and not os.environ.get(BACKGROUND_ENV):
+        if not os.environ.get(BACKGROUND_ENV):
             try:
                 auto_update.sync()
+                present["auto-update"] = autoswitch_timer.status(auto_update.JOB) == "installed"
             except Exception as exc:  # noqa: BLE001 - CalledProcessError, OSError
                 problems.append(f"auto-update: {exc}")
         try:

@@ -501,7 +501,7 @@ FIELDS: tuple[Field, ...] = (
     Field(
         key="auto_update",
         type=bool,
-        default=False,
+        default=True,
         label="Update ai-accounts automatically",
         help="Install a new ai-accounts release by itself, from a scheduled job of its own, and tell you through the notification channel above. Time spent powered off is caught up with a single check at boot.",
         group="General",
@@ -514,7 +514,7 @@ FIELDS: tuple[Field, ...] = (
         choices=tuple(UPDATE_INTERVALS),
         choice_labels=_interval_labels,
         label="↳ Version check interval",
-        help="How often to look for a new ai-accounts version. Only used while the setting above is on.",
+        help="How often to look for a new ai-accounts version. Only used while the setting above is on. The first check runs one interval after this is scheduled.",
         group="General",
         syncs_job="auto_update",
     ),
