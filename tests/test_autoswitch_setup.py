@@ -26,8 +26,8 @@ def test_installed_status_is_read_only(platform, tmp_path, monkeypatch):
     monkeypatch.setenv("AI_ACCOUNTS_CONFIG_JSON", str(tmp_path / "config.json"))
     launchd = tmp_path / "timer.plist"
     systemd = tmp_path / "timer.timer"
-    monkeypatch.setattr(timer, "_launchd_plist_path", lambda: launchd)
-    monkeypatch.setattr(timer, "_systemd_timer_path", lambda: systemd)
+    monkeypatch.setattr(timer, "_launchd_plist_path", lambda job=None: launchd)
+    monkeypatch.setattr(timer, "_systemd_timer_path", lambda job=None: systemd)
     if platform == "macos":
         launchd.touch()
     if platform == "linux":

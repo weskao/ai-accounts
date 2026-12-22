@@ -29,6 +29,7 @@ import sys
 import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 
 from . import _utils as u
@@ -55,46 +56,59 @@ _TICK_SLACK_SEC = 60
 CRON_TAG = "# ai-accounts-autoswitch"
 
 
-def _run_command() -> str:
+@dataclass(frozen=True)
+class Job:
+    """One OS-scheduled job: ``python -m <module> run``, under its own names."""
+
+    label: str
+    module: str
+    cron_tag: str
+    summary: str
+
+
+AUTOSWITCH = Job(LABEL, "ai_accounts.autoswitch_timer", CRON_TAG, "ai-accounts autoswitch")
+
+
+def _run_command(job: Job = AUTOSWITCH) -> str:
     """The scheduled command line, quoted for a POSIX shell (cron, systemd).
 
     uv and pyenv interpreters live under paths like
     ``~/Library/Application Support/...``; unquoted, cron and systemd split the
     ExecStart at the space and the job silently never runs.
     """
-    return f"{shlex.quote(sys.executable)} -m ai_accounts.autoswitch_timer run"
+    return f"{shlex.quote(sys.executable)} -m {job.module} run"
 
 
-def _run_command_windows() -> str:
+def _run_command_windows(job: Job = AUTOSWITCH) -> str:
     """Same command for ``schtasks /TR`` — cmd.exe wants double quotes, and
     POSIX single-quoting would be taken literally."""
-    return f'"{sys.executable}" -m ai_accounts.autoswitch_timer run'
+    return f'"{sys.executable}" -m {job.module} run'
 
 
-def _launchd_plist_path() -> Path:
-    return Path.home() / "Library" / "LaunchAgents" / f"{LABEL}.plist"
+def _launchd_plist_path(job: Job = AUTOSWITCH) -> Path:
+    return Path.home() / "Library" / "LaunchAgents" / f"{job.label}.plist"
 
 
 def _systemd_unit_dir() -> Path:
     return Path.home() / ".config" / "systemd" / "user"
 
 
-def _systemd_timer_path() -> Path:
-    return _systemd_unit_dir() / f"{LABEL}.timer"
+def _systemd_timer_path(job: Job = AUTOSWITCH) -> Path:
+    return _systemd_unit_dir() / f"{job.label}.timer"
 
 
-def _systemd_service_path() -> Path:
-    return _systemd_unit_dir() / f"{LABEL}.service"
+def _systemd_service_path(job: Job = AUTOSWITCH) -> Path:
+    return _systemd_unit_dir() / f"{job.label}.service"
 
 
-def _cron_line(interval_sec: int) -> str:
+def _cron_line(interval_sec: int, job: Job = AUTOSWITCH) -> str:
     """A crontab line running the check every *interval_sec*.
 
     cron's minute field only accepts a 0-59 step, so an interval longer than an
     hour is clamped to hourly rather than emitting an invalid ``*/120``.
     """
     minutes = min(59, max(1, interval_sec // 60))
-    return f"*/{minutes} * * * * {_run_command()} {CRON_TAG}"
+    return f"*/{minutes} * * * * {_run_command(job)} {job.cron_tag}"
 
 
 # ── install ───────────────────────────────────────────────────────────────
@@ -115,14 +129,14 @@ def _tcc_blocked_source() -> str | None:
     return next((name for name in _TCC_FOLDERS if source.is_relative_to(home / name)), None)
 
 
-def _install_macos(interval_sec: int) -> None:
+def _install_macos(interval_sec: int, job: Job = AUTOSWITCH) -> None:
     if blocked := _tcc_blocked_source():
         u.log_yellow(
             f"⚠️  ai-accounts is installed from ~/{blocked}, which macOS hides from launchd, "
             "so the timer will fail at start-up. Reinstall without --editable: "
             "uv tool install --reinstall <path-to-repo>"
         )
-    plist_path = _launchd_plist_path()
+    plist_path = _launchd_plist_path(job)
     # Re-install must unload the stale job first: launchd keeps running the
     # already-loaded plist on its OLD StartInterval, so rewriting the file alone
     # makes "change the interval" silently do nothing.
@@ -132,11 +146,11 @@ def _install_macos(interval_sec: int) -> None:
     plist_path.write_bytes(
         plistlib.dumps(
             {
-                "Label": LABEL,
+                "Label": job.label,
                 "ProgramArguments": [
                     sys.executable,
                     "-m",
-                    "ai_accounts.autoswitch_timer",
+                    job.module,
                     "run",
                 ],
                 "StartInterval": interval_sec,
@@ -147,16 +161,16 @@ def _install_macos(interval_sec: int) -> None:
     u.run(["launchctl", "load", str(plist_path)], check=True)
 
 
-def _install_linux_systemd(interval_sec: int) -> None:
+def _install_linux_systemd(interval_sec: int, job: Job = AUTOSWITCH) -> None:
     unit_dir = _systemd_unit_dir()
     unit_dir.mkdir(parents=True, exist_ok=True)
-    _systemd_service_path().write_text(
-        "[Unit]\nDescription=ai-accounts autoswitch check\n\n"
-        f"[Service]\nType=oneshot\nExecStart={_run_command()}\n",
+    _systemd_service_path(job).write_text(
+        f"[Unit]\nDescription={job.summary} check\n\n"
+        f"[Service]\nType=oneshot\nExecStart={_run_command(job)}\n",
         encoding="utf-8",
     )
-    _systemd_timer_path().write_text(
-        "[Unit]\nDescription=ai-accounts autoswitch timer\n\n"
+    _systemd_timer_path(job).write_text(
+        f"[Unit]\nDescription={job.summary} timer\n\n"
         f"[Timer]\nOnUnitActiveSec={interval_sec}\nOnBootSec=60\n\n"
         "[Install]\nWantedBy=timers.target\n",
         encoding="utf-8",
@@ -164,40 +178,40 @@ def _install_linux_systemd(interval_sec: int) -> None:
     # Reload before restarting: systemd caches unit contents, so a re-install
     # with a new interval is ignored until it re-reads them.
     u.run(["systemctl", "--user", "daemon-reload"], check=True)
-    u.run(["systemctl", "--user", "enable", f"{LABEL}.timer"], check=True)
-    u.run(["systemctl", "--user", "restart", f"{LABEL}.timer"], check=True)
+    u.run(["systemctl", "--user", "enable", f"{job.label}.timer"], check=True)
+    u.run(["systemctl", "--user", "restart", f"{job.label}.timer"], check=True)
 
 
-def _install_linux_cron(interval_sec: int) -> None:
+def _install_linux_cron(interval_sec: int, job: Job = AUTOSWITCH) -> None:
     existing = u.run(["crontab", "-l"], capture_output=True)
     lines = [
-        line for line in (existing.stdout or "").splitlines() if CRON_TAG not in line
+        line for line in (existing.stdout or "").splitlines() if job.cron_tag not in line
     ]
-    lines.append(_cron_line(interval_sec))
+    lines.append(_cron_line(interval_sec, job))
     # One tick at boot too, matching launchd's RunAtLoad and systemd's
     # OnBootSec — otherwise a reset that happened while the machine was off
     # waits for the next */N slot. Same tag, so uninstall drops both lines.
-    lines.append(f"@reboot {_run_command()} {CRON_TAG}")
+    lines.append(f"@reboot {_run_command(job)} {job.cron_tag}")
     u.run(["crontab", "-"], input="\n".join(lines) + "\n", check=True)
 
 
-def _install_linux(interval_sec: int) -> None:
+def _install_linux(interval_sec: int, job: Job = AUTOSWITCH) -> None:
     if u.have("systemctl"):
-        _install_linux_systemd(interval_sec)
+        _install_linux_systemd(interval_sec, job)
     else:
-        _install_linux_cron(interval_sec)
+        _install_linux_cron(interval_sec, job)
 
 
-def _install_windows(interval_sec: int) -> None:
+def _install_windows(interval_sec: int, job: Job = AUTOSWITCH) -> None:
     minutes = max(1, interval_sec // 60)
     u.run(
         [
             "schtasks",
             "/Create",
             "/TN",
-            LABEL,
+            job.label,
             "/TR",
-            _run_command_windows(),
+            _run_command_windows(job),
             "/SC",
             "MINUTE",
             "/MO",
@@ -217,86 +231,86 @@ def configured_interval_sec() -> int:
         return DEFAULT_INTERVAL_SEC
 
 
-def install(interval_sec: int | None = None) -> None:
-    """Register the periodic autoswitch check with the OS scheduler.
+def install(interval_sec: int | None = None, job: Job = AUTOSWITCH) -> None:
+    """Register *job* (default: the autoswitch check) with the OS scheduler.
 
     *interval_sec* defaults to the ``timer_interval_min`` setting.
     """
     if interval_sec is None:
         interval_sec = configured_interval_sec()
     if u.IS_MACOS:
-        _install_macos(interval_sec)
+        _install_macos(interval_sec, job)
     elif u.IS_LINUX:
-        _install_linux(interval_sec)
+        _install_linux(interval_sec, job)
     elif u.IS_WINDOWS:
-        _install_windows(interval_sec)
+        _install_windows(interval_sec, job)
 
 
 # ── uninstall ─────────────────────────────────────────────────────────────
 
-def _uninstall_macos() -> None:
-    plist_path = _launchd_plist_path()
+def _uninstall_macos(job: Job = AUTOSWITCH) -> None:
+    plist_path = _launchd_plist_path(job)
     if plist_path.exists():
         u.run(["launchctl", "unload", str(plist_path)])
         plist_path.unlink()
 
 
-def _uninstall_linux_cron() -> None:
+def _uninstall_linux_cron(job: Job = AUTOSWITCH) -> None:
     existing = u.run(["crontab", "-l"], capture_output=True)
     lines = [
-        line for line in (existing.stdout or "").splitlines() if CRON_TAG not in line
+        line for line in (existing.stdout or "").splitlines() if job.cron_tag not in line
     ]
     u.run(["crontab", "-"], input="\n".join(lines) + ("\n" if lines else ""))
 
 
-def _uninstall_linux() -> None:
-    timer_path = _systemd_timer_path()
+def _uninstall_linux(job: Job = AUTOSWITCH) -> None:
+    timer_path = _systemd_timer_path(job)
     if timer_path.exists():
-        u.run(["systemctl", "--user", "disable", "--now", f"{LABEL}.timer"])
+        u.run(["systemctl", "--user", "disable", "--now", f"{job.label}.timer"])
         timer_path.unlink()
-        _systemd_service_path().unlink(missing_ok=True)
+        _systemd_service_path(job).unlink(missing_ok=True)
     else:
-        _uninstall_linux_cron()
+        _uninstall_linux_cron(job)
 
 
-def _uninstall_windows() -> None:
-    u.run(["schtasks", "/Delete", "/TN", LABEL, "/F"])
+def _uninstall_windows(job: Job = AUTOSWITCH) -> None:
+    u.run(["schtasks", "/Delete", "/TN", job.label, "/F"])
 
 
-def uninstall() -> None:
-    """Remove the periodic autoswitch check from the OS scheduler."""
+def uninstall(job: Job = AUTOSWITCH) -> None:
+    """Remove *job* from the OS scheduler."""
     if u.IS_MACOS:
-        _uninstall_macos()
+        _uninstall_macos(job)
     elif u.IS_LINUX:
-        _uninstall_linux()
+        _uninstall_linux(job)
     elif u.IS_WINDOWS:
-        _uninstall_windows()
+        _uninstall_windows(job)
 
 
 # ── status ────────────────────────────────────────────────────────────────
 
-def _status_linux() -> str:
-    if _systemd_timer_path().exists():
+def _status_linux(job: Job = AUTOSWITCH) -> str:
+    if _systemd_timer_path(job).exists():
         return "installed"
     existing = u.run(["crontab", "-l"], capture_output=True)
-    if CRON_TAG in (existing.stdout or ""):
+    if job.cron_tag in (existing.stdout or ""):
         return "installed"
     return "not installed"
 
 
-def _status_windows() -> str:
-    result = u.run(["schtasks", "/Query", "/TN", LABEL], capture_output=True)
+def _status_windows(job: Job = AUTOSWITCH) -> str:
+    result = u.run(["schtasks", "/Query", "/TN", job.label], capture_output=True)
     return "installed" if result.returncode == 0 else "not installed"
 
 
-def status() -> str:
-    """Report whether the periodic autoswitch check is installed."""
+def status(job: Job = AUTOSWITCH) -> str:
+    """Report whether *job* is installed."""
     if u.IS_MACOS:
-        return "installed" if _launchd_plist_path().exists() else "not installed"
+        return "installed" if _launchd_plist_path(job).exists() else "not installed"
     if u.IS_LINUX:
-        return _status_linux()
+        return _status_linux(job)
     if u.IS_WINDOWS:
-        return _status_windows()
+        return _status_windows(job)
     return "not installed"
 
 
@@ -523,23 +537,26 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         u.extend_background_path()
         os.environ[migrations.BACKGROUND_ENV] = "1"  # inherited by the provider children
-        migrations.first_run(["run"])
-        return run_once()
+        with u.file_lock(aw.update_lock_path(), timeout=0) as free:
+            if not free:  # an auto-update is replacing this very venv; the next tick catches up
+                return 0
+            migrations.first_run(["run"])
+            return run_once()
     else:
         print(f"unknown command: {cmd}", file=sys.stderr)
         return 2
     return 0
 
 
-def _scheduler_footer() -> str:
+def _scheduler_footer(job: Job = AUTOSWITCH) -> str:
     if u.IS_MACOS:
-        return host_identity.launchd_footer(LABEL)
+        return host_identity.launchd_footer(job.label)
     if u.IS_WINDOWS:
-        return host_identity.scheduler_footer("Task Scheduler", LABEL)
-    if u.IS_LINUX and _systemd_timer_path().exists():
-        return host_identity.scheduler_footer("systemd", f"{LABEL}.timer")
+        return host_identity.scheduler_footer("Task Scheduler", job.label)
+    if u.IS_LINUX and _systemd_timer_path(job).exists():
+        return host_identity.scheduler_footer("systemd", f"{job.label}.timer")
     if u.IS_LINUX:
-        return host_identity.scheduler_footer("cron", CRON_TAG.removeprefix("# "))
+        return host_identity.scheduler_footer("cron", job.cron_tag.removeprefix("# "))
     return ""
 
 

@@ -266,6 +266,11 @@ def state_path() -> Path:
     return config_path().with_name("autoswitch-state.json")
 
 
+def update_lock_path() -> Path:
+    """Held by every timer tick and by an auto-update, so neither runs under the other."""
+    return config_path().with_name("update.lock")
+
+
 def notify_once(
     state_key: str, title: str, message: str, *, cooldown: float = 3600
 ) -> bool:
