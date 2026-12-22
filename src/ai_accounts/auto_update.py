@@ -21,9 +21,7 @@ import os
 import subprocess
 import sys
 import time
-import traceback
 from collections.abc import Sequence
-from datetime import datetime
 from pathlib import Path
 
 import update_kit
@@ -31,20 +29,15 @@ import update_kit
 from . import _utils as u
 from . import autoswitch as aw
 from . import autoswitch_timer as at
-from . import config_schema, i18n, migrations, update_check
+from . import config_schema, i18n, update_check
 
 JOB = at.Job(
     "com.ai_accounts.autoupdate", "ai_accounts.auto_update", "# ai-accounts-autoupdate", "ai-accounts auto-update"
 )
-_INTERVAL_FIELD = config_schema.field("auto_update_interval")
-# Longest sleep between wake-ups, whatever the frequency: how soon an offline
-# boot is retried. Also keeps the cron fallback under its 59-minute limit.
-_MAX_TICK_SEC = 15 * 60
 _CHECK_TIMEOUT_SEC = 20
 _LOCK_WAIT_SEC = 10 * 60  # a timer tick refreshing every provider's token can take minutes
 _INSTALL_LIMIT_SEC = 15 * 60
 _RETRY_FAILED_SEC = 60 * 60
-_LOG_MAX_BYTES = 512 * 1024
 _UPDATE_CMD = [sys.executable, "-m", "ai_accounts.ai_accounts", "update"]
 
 
@@ -57,43 +50,24 @@ def log_path() -> Path:
 
 
 def _log(text: str) -> None:
-    """Append one line; past the size cap the old log moves to ``.log.1`` first."""
-    path = log_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists() and path.stat().st_size > _LOG_MAX_BYTES:
-        os.replace(path, path.with_name(path.name + ".1"))
-    with path.open("a", encoding="utf-8") as log:
-        log.write(f"{datetime.now().astimezone().isoformat(timespec='seconds')} {text}\n")
-
-
-def _config() -> dict:
-    """The config file alone: ``load_config`` would also read the keychain on every tick."""
-    return {**aw.DEFAULTS, **aw._read_json(aw.config_path())}
+    u.append_log(log_path(), text)
 
 
 def _interval_sec() -> int:
-    seconds = config_schema.UPDATE_INTERVALS
-    return seconds.get(str(_config().get(_INTERVAL_FIELD.key)), seconds[_INTERVAL_FIELD.default])
+    return config_schema.interval_sec("auto_update_interval", aw.stored_config())
 
 
 def tick_sec() -> int:
     """How often the OS wakes the job; whether a check is due is decided on waking."""
-    return min(_interval_sec(), _MAX_TICK_SEC)
+    return min(_interval_sec(), u.MAX_TICK_SEC)
 
 
 def sync() -> None:
     """Make the OS job match the settings: registered while on, gone while off."""
-    if aw.config_flag("auto_update", _config()):
+    if aw.config_flag("auto_update", aw.stored_config()):
         at.install(tick_sec(), JOB)
     elif at.status(JOB) == "installed":
         at.uninstall(JOB)
-
-
-def _due(state: dict, now: float) -> bool:
-    checked = state.get("checked_at")
-    if not isinstance(checked, (int, float)) or checked > now:  # never, or the clock moved back
-        return True
-    return now - checked >= _interval_sec() - tick_sec() / 2  # a tick may land a little early
 
 
 def _reason_to_wait(latest: str, state: dict, now: float) -> str | None:
@@ -113,21 +87,19 @@ def _reason_to_wait(latest: str, state: dict, now: float) -> str | None:
 
 
 def _run_update() -> int | None:
-    """Run the update with its output in the log: its exit code, or None if it is
-    still going at the limit. It is never killed: half an install is worse than a slow one."""
-    with log_path().open("ab") as log:
-        child = subprocess.Popen(
-            _UPDATE_CMD,
-            stdin=subprocess.DEVNULL,
-            stdout=log,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,  # re-registering an OS job kills that job's process group
-            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
-        )
-    try:
-        return child.wait(timeout=_INSTALL_LIMIT_SEC)
-    except subprocess.TimeoutExpired:
-        return None
+    return u.run_logged(_UPDATE_CMD, log_path(), timeout=_INSTALL_LIMIT_SEC)
+
+
+def _apply_new_job() -> None:
+    """Register the job again as the installed release defines it.
+
+    In a new process, because this one still runs the old code; and last of all,
+    because launchd ends this run when its job is replaced. The new process is in
+    a session of its own, so it outlives that; systemd needs it waited for.
+    """
+    code = u.run_logged([sys.executable, "-m", JOB.module, "sync"], log_path(), timeout=60)
+    if code != 0:
+        _log("re-registering the update job failed; run: ai-accounts config set auto_update true")
 
 
 def _installed_version() -> str:
@@ -176,18 +148,20 @@ def _settle(state: dict, now: float, code: int | None = None) -> bool:
         i18n.t(f"notify.auto_update.{outcome}.title", lang, **fields),
         i18n.t(f"notify.auto_update.{outcome}.body", lang, **fields),
     )
+    if outcome != "failed":
+        _apply_new_job()
     return True
 
 
 def run_once(now: float | None = None) -> int:
     """One wake-up: at most one check, and at most one install."""
     now = time.time() if now is None else now
-    if not aw.config_flag("auto_update", _config()):
+    if not aw.config_flag("auto_update", aw.stored_config()):
         return 0
     state = aw._read_json(state_path())
     if state.get("pending") and not _settle(state, now):
         return 0
-    if not _due(state, now):
+    if not u.check_due(state.get("checked_at"), now, _interval_sec(), tick_sec()):
         return 0
     try:
         latest = update_kit.latest_tag(update_check.REPO, timeout=_CHECK_TIMEOUT_SEC)
@@ -213,19 +187,14 @@ def run_once(now: float | None = None) -> int:
     return 0
 
 
+def _sync_command() -> int:
+    sync()
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    """``run`` is the only command: it is what the scheduler invokes."""
-    args = sys.argv[1:] if argv is None else list(argv)
-    if args != ["run"]:
-        print("usage: python -m ai_accounts.auto_update run", file=sys.stderr)
-        return 2
-    u.extend_background_path()  # uv, pipx and git under a scheduler's minimal PATH
-    os.environ[migrations.BACKGROUND_ENV] = "1"  # inherited by the update: see migrations._repair
-    try:
-        return run_once()
-    except Exception:  # noqa: BLE001 - nobody reads a scheduled job's stderr
-        _log(traceback.format_exc())
-        return 1
+    """``run`` is what the scheduler invokes, ``sync`` what a finished update does."""
+    return at.job_main(JOB, argv, {"run": run_once, "sync": _sync_command}, _log)
 
 
 if __name__ == "__main__":

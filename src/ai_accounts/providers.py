@@ -47,6 +47,9 @@ class Provider:
     # slot — declared here rather than as a provider-key branch in the
     # collector (see quota_reset._collect_one).
     reset_windows_cached: bool = False
+    # Arguments that make this CLI update itself without asking anything. None =
+    # it would ask, so only the package manager it came from can (cli_update).
+    update: tuple[str, ...] | None = ("update",)
 
 
 PROVIDERS: list[Provider] = [
@@ -70,7 +73,7 @@ PROVIDERS: list[Provider] = [
         "grok", "grok-accounts", "ai_accounts.grok_accounts", "grok", YELLOW, YELLOW,
         "auto-restart", reset_windows=("weekly", "build"),
     ),
-    Provider("vibe", "vibe-accounts", "ai_accounts.vibe_accounts", "vibe", GREEN, GREEN, None),
+    Provider("vibe", "vibe-accounts", "ai_accounts.vibe_accounts", "vibe", GREEN, GREEN, None, update=None),
     # Quota-backed (autoswitch runs from the timer) but no restart-ladder entry:
     # Copilot CLI reads the keyring on launch and has no resume command.
     Provider(
@@ -87,7 +90,7 @@ PROVIDERS: list[Provider] = [
     # here would duplicate theirs.
     Provider(
         "opencode", "opencode-accounts", "ai_accounts.opencode_accounts", "opencode", CYAN, CYAN,
-        "auto-restart", reset_windows=(),
+        "auto-restart", reset_windows=(), update=("upgrade",),
     ),
 ]
 

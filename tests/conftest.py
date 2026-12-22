@@ -30,7 +30,14 @@ os.environ.pop("LC_MESSAGES", None)
 
 import pytest
 
-from ai_accounts import _present, auto_update, i18n, profile_secrets, secrets_store
+from ai_accounts import (
+    _present,
+    auto_update,
+    cli_update,
+    i18n,
+    profile_secrets,
+    secrets_store,
+)
 
 # Comfortably above NARROW_BELOW so this stays a wide pin even if that
 # threshold is ever raised.
@@ -87,10 +94,11 @@ def _no_first_run_migration(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _no_real_update_job(monkeypatch):
-    """Saving ``auto_update`` registers an OS job that installs releases. A test
+    """Saving an update setting registers an OS job that installs software. A test
     that saves it (cycling every menu row does) must never do that for real;
-    the auto-update tests put the real ``sync`` back over a fake scheduler."""
-    monkeypatch.setattr(auto_update, "sync", lambda: None)
+    the tests of each job put its real ``sync`` back over a fake scheduler."""
+    for module in (auto_update, cli_update):
+        monkeypatch.setattr(module, "sync", lambda: None)
 
 
 @pytest.fixture(autouse=True)

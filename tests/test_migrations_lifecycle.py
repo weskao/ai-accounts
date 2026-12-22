@@ -30,8 +30,10 @@ from ai_accounts import (
     auto_update,
     autoswitch_hooks,
     autoswitch_timer,
+    cli_update,
     doctor,
 )
+from ai_accounts import autoswitch as aw
 from ai_accounts import migrations as mig
 from ai_accounts import update_check as uc
 from ai_accounts.providers import PROVIDERS
@@ -59,10 +61,12 @@ class Integrations:
     def __init__(self, monkeypatch, *, timer=True, hooks=True):
         self.timer, self.hooks, self.auto_update = timer, hooks, False
         self.calls: list[str] = []
+        self.cli_update, self.cli_syncs = False, 0
         self.hooks_verify = True
         self.timer_error: Exception | None = None
         monkeypatch.setattr(autoswitch_timer, "status", self._status)
         monkeypatch.setattr(auto_update, "sync", self._sync_auto_update)
+        monkeypatch.setattr(cli_update, "sync", self._sync_cli_update)
         monkeypatch.setattr(autoswitch_timer, "install", self._install_timer)
         monkeypatch.setattr(autoswitch_timer, "_tcc_blocked_source", lambda: None)
         monkeypatch.setattr(autoswitch_hooks, "any_installed", lambda: self.hooks)
@@ -70,13 +74,17 @@ class Integrations:
         monkeypatch.setattr(autoswitch_hooks, "is_installed", lambda: self.hooks_verify)
 
     def _status(self, job=autoswitch_timer.AUTOSWITCH):
-        on = self.auto_update if job is auto_update.JOB else self.timer
+        on = {auto_update.JOB: self.auto_update, cli_update.JOB: self.cli_update}.get(job, self.timer)
         return "installed" if on else "not installed"
 
     def _sync_auto_update(self):
         self.calls.append("auto-update")
         if self.timer_error:
             raise self.timer_error
+
+    def _sync_cli_update(self):
+        self.cli_syncs += 1
+        self.cli_update = aw.config_flag("cli_update", aw.stored_config())
 
     def _install_timer(self, interval_sec=None):
         self.calls.append(f"timer:{interval_sec}")
@@ -522,3 +530,46 @@ def test_ctrl_c_in_the_first_run_check_exits_130_quietly(monkeypatch, capsys):
     wrapped = u.quiet_keyboard_interrupt(lambda argv=None: pytest.fail("cancelled command ran"))
     assert wrapped(["list"]) == 130
     assert hints == [1]
+
+
+# ── the AI CLI update job, which is on by default ────────────────────────────
+
+
+@pytest.mark.parametrize("present", ["timer", "hooks", "auto_update"])
+def test_an_upgrade_schedules_ai_cli_updates_where_ai_accounts_already_runs_jobs(home, integ, present):
+    integ.timer = integ.hooks = False
+    setattr(integ, present, True)
+    assert mig.run() == 0
+    assert (integ.cli_syncs, integ.cli_update) == (1, True)
+
+
+def test_ai_cli_updates_are_not_scheduled_where_nothing_was_set_up(home, integ):
+    integ.timer = integ.hooks = False
+    assert mig.run() == 0
+    assert integ.cli_syncs == 0
+
+
+def test_an_auto_update_reregisters_the_ai_cli_job_too(home, integ, monkeypatch):
+    """Only the job that is running the update has to wait for its own process to finish."""
+    monkeypatch.setenv(mig.BACKGROUND_ENV, "1")
+    integ.auto_update = True
+    assert mig.run() == 0
+    assert integ.calls == ["hooks", "timer:None"]
+    assert integ.cli_syncs == 1
+
+
+def test_a_scheduler_that_refuses_the_ai_cli_job_is_reported(home, integ, monkeypatch, capsys):
+    def refuse():
+        raise OSError("launchctl said no")
+
+    monkeypatch.setattr(cli_update, "sync", refuse)
+    assert mig.run() == 1
+    assert "cli-update: launchctl said no" in capsys.readouterr().err
+
+
+def test_the_repair_says_whether_ai_cli_updates_are_scheduled(home, integ, capsys):
+    assert mig.run() == 0
+    assert "cli-update" in capsys.readouterr().err
+    aw.save_config({"cli_update": False})
+    assert mig.run() == 0
+    assert "cli-update" not in capsys.readouterr().err

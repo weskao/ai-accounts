@@ -194,7 +194,7 @@ class ConfigLabelTests(_ConfigMixin):
                 # threshold), that means the *filled* template, same as any
                 # other language; the literal itself is never shown raw.
                 self.assertEqual(field.display_label(), field.label)
-                fmt: dict[str, object] = {"value": field.default}
+                fmt: dict[str, object] = {"value": field.default, "name": field.label}
                 if field.maximum is not None:
                     fmt["remaining"] = field.maximum - field.default
                 self.assertEqual(field.display_help(), field.help.format(**fmt))
@@ -206,9 +206,11 @@ class ConfigLabelTests(_ConfigMixin):
                 continue
             for field in cs.FIELDS:
                 with self.subTest(lang=lang, key=field.key):
-                    # Then: no config row silently shows English in a zh menu
-                    self.assertIn(lang, i18n.MESSAGES[f"config.{field.key}.label"])
-                    self.assertIn(lang, i18n.MESSAGES[f"config.{field.key}.help"])
+                    # Then: no config row silently shows English in a zh menu;
+                    # rows sharing a help text are labelled with a product's name.
+                    if field.help_key is None:
+                        self.assertIn(lang, i18n.MESSAGES[f"config.{field.key}.label"])
+                    self.assertIn(lang, i18n.MESSAGES[f"config.{field.help_key or field.key}.help"])
 
     def test_group_headings_are_translated_in_every_declared_language(self) -> None:
         groups = {f.group for f in cs.FIELDS if f.group is not None}
@@ -288,7 +290,7 @@ class LanguageChoiceDisplayTests(_ConfigMixin):
         self.assertEqual(
             [f.key for f in cs.FIELDS if f.group == "General"],
             ["language", "layout", "table_style", "token_refresh", "update_check",
-             "auto_update", "auto_update_interval"],
+             "auto_update", "auto_update_interval", "cli_update", "cli_update_interval"],
         )
 
     def test_every_field_declares_a_group(self) -> None:

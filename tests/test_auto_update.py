@@ -23,6 +23,7 @@ from ai_accounts import config_schema, i18n, migrations, update_check
 
 MIN, HOUR = 60, 3600
 REAL_SYNC = au.sync  # conftest stubs it for every test
+REAL_APPLY = getattr(au, "_apply_new_job", None)
 T0 = 1_800_000_000.0
 
 
@@ -37,6 +38,7 @@ class World:
         self.checks = 0
         self.updates = 0
         self.sent: list[tuple[str, str]] = []
+        self.applied: list[tuple[str, int]] = []  # the version that re-registered the job, messages sent by then
 
     def latest_tag(self, repo, **_):
         self.checks += 1
@@ -64,6 +66,7 @@ def world(monkeypatch):
     monkeypatch.setattr(u, "IS_WINDOWS", False)
     monkeypatch.setattr(au, "_installed_version", lambda: world.installed)
     monkeypatch.setattr(au, "_run_update", world.update)
+    monkeypatch.setattr(au, "_apply_new_job", lambda: world.applied.append((world.installed, len(world.sent))))
     monkeypatch.setattr(aw, "notify", world.notify)
     aw.save_config({"auto_update": True, "auto_update_interval": "30m", "language": "en"})
     return world
@@ -142,6 +145,49 @@ def test_a_newer_release_is_installed_once_and_announced(world):
     assert "9.0.0 → 9.1.0" in title
     assert "https://github.com/weskao/ai-accounts/releases/tag/v9.1.0" in body
     assert "9.0.0 → 9.1.0" in log_text()
+
+
+def test_the_new_version_registers_its_own_job_after_everything_is_saved_and_said(world):
+    """The new release may define the job differently, and re-registering can kill this very run."""
+    au.run_once(T0)
+    assert world.applied == [("9.1.0", 1)]
+    assert "pending" not in json.loads(au.state_path().read_text(encoding="utf-8"))
+
+
+def test_an_update_with_unfinished_setup_still_registers_the_new_job(world):
+    world.exit_code = 1
+    au.run_once(T0)
+    assert world.applied == [("9.1.0", 1)]
+
+
+def test_an_update_found_finished_on_the_next_run_registers_the_new_job(world, monkeypatch):
+    monkeypatch.setattr(u, "IS_WINDOWS", True)  # there the installer runs after this process exits
+    au.run_once(T0)
+    assert world.applied == []
+    au.run_once(T0 + 15 * MIN)
+    assert world.applied == [("9.1.0", 1)]
+
+
+def test_a_failed_update_leaves_the_job_alone(world):
+    world.install_works, world.exit_code = False, 1
+    au.run_once(T0)
+    assert world.applied == []
+
+
+def test_the_new_job_is_registered_by_a_new_process_running_the_new_code(monkeypatch):
+    ran = []
+    monkeypatch.setattr(u, "run_logged", lambda cmd, log, *, timeout: ran.append(cmd) or 0)
+    REAL_APPLY()
+    assert ran == [[sys.executable, "-m", "ai_accounts.auto_update", "sync"]]
+
+
+def test_the_sync_command_makes_the_job_match_the_settings(monkeypatch):
+    synced = []
+    monkeypatch.setenv(migrations.BACKGROUND_ENV, "")
+    monkeypatch.setenv("PATH", os.environ["PATH"])
+    monkeypatch.setattr(au, "sync", lambda: synced.append(True))
+    assert au.main(["sync"]) == 0
+    assert synced == [True]
 
 
 def test_no_new_release_is_logged_but_never_announced(world):
@@ -267,10 +313,10 @@ def test_notifications_follow_the_configured_language(world):
 
 def test_the_log_is_size_capped(world):
     world.latest = "v9.0.0"
-    au.log_path().write_text("x" * (au._LOG_MAX_BYTES + 1), encoding="utf-8")
+    au.log_path().write_text("x" * (u.LOG_MAX_BYTES + 1), encoding="utf-8")
     au.run_once(T0)
     assert au.log_path().stat().st_size < 1000
-    assert au.log_path().with_name("auto-update.log.1").stat().st_size > au._LOG_MAX_BYTES
+    assert au.log_path().with_name("auto-update.log.1").stat().st_size > u.LOG_MAX_BYTES
 
 
 def test_a_crash_ends_up_in_the_log(world, monkeypatch):

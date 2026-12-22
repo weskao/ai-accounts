@@ -89,6 +89,7 @@ Update, or uninstall:
 ai-accounts update          # install the newest release tag (no prompts)
 ai-accounts config set auto_update true    # or let it update itself, see "Automatic updates"
 ai-accounts config set auto_update false   # before uninstalling: removes its scheduled job
+ai-accounts config set cli_update false    # same for the AI CLI updates
 uv tool uninstall ai-accounts
 ```
 
@@ -148,10 +149,46 @@ independent of the auto-switch timer; turning it off removes the job.
   managed by `uv tool` or `pipx`, is left alone.
 - The auto-switch timer skips its ticks while an update is being installed, so
   no token refresh is cut off halfway.
+- **The new version is fully applied.** The installed release migrates your data
+  and re-installs the hooks, the auto-switch timer and the AI CLI job as it
+  defines them; once the result is saved and sent, it does the same to the
+  auto-update job itself. Your settings are kept.
 
-`ai-accounts doctor` shows whether it is on and its job is registered. Only
-ai-accounts itself is updated, never the vendor CLIs. On Windows the install
-finishes in the background, so its result is reported by the next run.
+`ai-accounts doctor` shows whether it is on and its job is registered. This
+updates ai-accounts only; the AI CLIs have a setting of their own, below. On Windows
+the install finishes in the background, so its result is reported by the next run.
+
+### Automatic updates of the AI CLIs
+
+ai-accounts can also keep the AI CLIs themselves current: `codex`, `claude`, `agy`,
+`grok`, `vibe`, `copilot`, `devin` and `opencode`. **On by default for all of them**,
+once a day. In `ai-accounts config`, open "Update AI CLIs automatically" (General)
+for the interval and one switch per CLI, or use:
+
+```sh
+ai-accounts config set cli_update false          # none of them; removes the scheduled job
+ai-accounts config set cli_update_codex false    # all but this one
+ai-accounts config set cli_update_interval 12h   # 1h 3h 6h 12h 1d (default 1d)
+ai-accounts config set cli_update true           # on, and schedule it on this computer now
+```
+
+- **When it starts.** `ai-accounts autoswitch setup` and an upgrade of a computer
+  that already runs an ai-accounts job or hook schedule it
+  (`com.ai_accounts.cliupdate`). Anywhere else nothing runs until you schedule it
+  from the settings page, which asks, or with the last command above. The first update
+  comes one interval after that, which leaves time to turn it off.
+- **How each CLI is updated.** By whatever installed it: `brew upgrade`,
+  `uv tool upgrade` or `pipx upgrade` for a Homebrew, uv or pipx install, and its own
+  command (`codex update`, `opencode upgrade`, …) otherwise. `vibe` asks a question
+  when it updates itself, so outside those three it has to be updated by hand, and
+  the page says so. CLIs that are not installed are skipped.
+- **A CLI in use is updated too.** A session that is already open keeps running
+  the version it started with until you restart it.
+- **Missed runs do not pile up**, and nothing is counted without network, as above.
+- **Notifications** use the `notify` setting: one message per run, listing the CLIs
+  that changed version and those that failed. A CLI that keeps failing is reported
+  once, until it works again. Nothing new is only logged.
+- **Log:** `~/.ai-accounts/cli-update.log`, with the same size limit.
 
 ### Upgrades and data migration
 
@@ -222,7 +259,9 @@ setup` takes them over on purpose. Diagnostic commands (`migrate`, `doctor`,
 **Repair never enables anything you did not set up.** Hooks are re-installed
 only if at least one ai-accounts Stop hook exists, and the timer only if it is
 registered: after `ai-accounts uninstall-timer` it stays off. The auto-update job
-follows the same rule. Existing unrelated
+follows the same rule. The one exception is the AI CLI update job, whose setting is
+on by default: it is registered wherever another ai-accounts job or hook is already
+installed, unless you turned `cli_update` off. Existing unrelated
 hooks, every config flag and the timer interval are preserved. The hook
 installer manages Codex, Claude and Antigravity Stop hooks; the timer covers
 the rest. A missing vendor CLI (`claude`, `codex`, `grok`, …) is reported,
@@ -747,7 +786,8 @@ set up; it reports the gap instead:
   credential store itself
 - the auto-switch timer's install state — plus a note when a timer-only setting
   (`enabled`, `token_refresh`, `reset_notify`) is on but the timer is not installed
-- whether automatic updates are on, and that their scheduled job is registered
+- whether automatic updates of ai-accounts and of the AI CLIs are on, and that
+  their scheduled jobs are registered
 - where saved-profile secrets currently live (see "Where your secrets live"
   below) — the OS credential store's label, or a plaintext-fallback reason —
   printed once for the whole run, not per provider
@@ -967,6 +1007,8 @@ Saved profiles and shared settings live under `~/.ai-accounts`:
 ├── autoswitch-state.json
 ├── auto-update-state.json    # only with automatic updates on
 ├── auto-update.log           # same
+├── cli-update-state.json     # only with AI CLI updates scheduled
+├── cli-update.log            # same
 ├── dpapi/                    # Windows only: DPAPI-encrypted secret files
 ├── codex/accounts/
 ├── codex/backups/
@@ -1120,7 +1162,9 @@ behavior and notifications. Arrow keys select and change values, `d` resets
 the highlighted field to its default after a `y` confirmation naming that
 field, `D` resets every setting to its default after a `y` confirmation, and
 each change is saved as you make it — there is no separate save step. When stdin is not a
-TTY the menu falls back to a numbered prompt. On/off settings read as **On**
+TTY the menu falls back to a numbered prompt. A row ending in `›` opens a page
+of its own with Enter (`←→` or Space still switch the row itself); `q` or Esc
+goes back, and `D` there resets only that page. On/off settings read as **On**
 / **Off** there (green / dim, translated with the menu); `config get` and
 `config set` keep the scriptable `true` / `false` spelling.
 

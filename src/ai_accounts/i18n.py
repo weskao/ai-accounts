@@ -310,6 +310,31 @@ MESSAGES: dict[str, dict[str, str]] = {
         "en": "Still on {old}; it keeps trying, at most once an hour.\n💡 By hand: ai-accounts update\n📄 Log: {log}",
         "zh-TW": "目前仍為 {old}，會繼續重試（最多每小時一次）。\n💡 手動更新：ai-accounts update\n📄 記錄檔：{log}",
     },
+    # AI CLI updates (cli_update._announce): one message per run, a line per CLI.
+    "notify.cli_update.updated.title": {
+        "en": "⬆️ AI CLIs updated automatically",
+        "zh-TW": "⬆️ AI CLI 已自動更新",
+    },
+    "notify.cli_update.failed.title": {
+        "en": "❌ AI CLIs could not be updated automatically",
+        "zh-TW": "❌ AI CLI 自動更新失敗",
+    },
+    "notify.cli_update.mixed.title": {
+        "en": "⚠️ AI CLIs updated automatically, but not all of them",
+        "zh-TW": "⚠️ AI CLI 已自動更新，但有部分失敗",
+    },
+    "notify.cli_update.updated.line": {
+        "en": "✅ {name}: {old} → {new}",
+        "zh-TW": "✅ {name}：{old} → {new}",
+    },
+    "notify.cli_update.failed.line": {
+        "en": "❌ {name}: still {old}. By hand: {command}",
+        "zh-TW": "❌ {name}：仍為 {old}。手動更新：{command}",
+    },
+    "notify.cli_update.log": {"en": "📄 Log: {log}", "zh-TW": "📄 記錄檔：{log}"},
+    "cli_update.note.missing": {"en": "not installed", "zh-TW": "未安裝"},
+    "cli_update.note.manual": {"en": "update it by hand", "zh-TW": "需手動更新"},
+    "cli_update.note.failed": {"en": "last update failed", "zh-TW": "上次更新失敗"},
     # Reset-voucher (RESETS EXPIRE) reminders: `{left}` is format_elapsed's
     # "5h 12m", `{at}` the compact expiry time. `.many.title`/`.line` group
     # several the way the quota-reset wording above does.
@@ -423,6 +448,15 @@ MESSAGES: dict[str, dict[str, str]] = {
     "config.auto_update_interval.help": {
         "zh-TW": "多久檢查一次 ai-accounts 新版本，只在上方的版本自動更新開啟時有作用。"
     },
+    "config.cli_update.label": {"zh-TW": "AI CLI 自動更新"},
+    "config.cli_update.help": {
+        "zh-TW": "由排程工作自動更新已安裝的 AI CLI（codex、claude…），使用中也照樣更新，結果依「通知方式」通知你。可設定更新間隔，並個別開關每個 CLI。"
+    },
+    "config.cli_update_interval.label": {"zh-TW": "CLI 更新間隔"},
+    "config.cli_update_interval.help": {
+        "zh-TW": "多久更新一次 AI CLI。排程建立後，經過一個間隔才會第一次更新。"
+    },
+    "config.cli_update_each.help": {"zh-TW": "自動更新時包含 {name}；未安裝的 CLI 會略過。"},
     "update.available": {
         "en": "ai-accounts {latest} is available (you have {current})",
         "zh-TW": "ai-accounts {latest} 已推出（目前是 {current}）",
@@ -649,13 +683,20 @@ MESSAGES: dict[str, dict[str, str]] = {
     "group.Notifications": {"zh-TW": "通知"},
     "group.Provider behavior": {"zh-TW": "各家 CLI 行為"},
     "group.General": {"zh-TW": "一般"},
+    "group.AI CLIs": {"zh-TW": "AI CLI"},
     # ── config menu chrome (English lives at each call site as the default) ──
     "menu.keys": {
-        "zh-TW": "↑↓ 移動 · ←→ 切換 · Enter 編輯/切換 · d 還原此項 · D 全部重設"
+        "zh-TW": "↑↓ 移動 · ←→ 切換 · Enter 編輯/切換/進入 › · d 還原此項 · D 全部重設"
         " · Esc 取消 · q/Ctrl+C 離開 · 自動儲存"
+    },
+    "menu.keys_page": {
+        "zh-TW": "↑↓ 移動 · ←→/空白鍵/Enter 切換 · d 還原此項 · D 重設此頁"
+        " · q/Esc 返回 · Ctrl+C 離開 · 自動儲存"
     },
     "menu.unset": {"zh-TW": "（未設定）"},
     "menu.reset_confirm": {"zh-TW": "確定要把所有設定還原為預設值嗎？[y/N]"},
+    "menu.reset_page_confirm": {"zh-TW": "確定要把此頁的設定還原為預設值嗎？[y/N]"},
+    "menu.schedule_confirm": {"zh-TW": "已開啟，但這台電腦尚未建立排程。要現在建立嗎？[y/N]"},
     "menu.reset_field_confirm": {"zh-TW": "將「{label}」重設為 {value}？[y/N]"},
     "menu.prompt": {"zh-TW": "{label} 的新值{hint}："},
     "menu.masked_hint": {"zh-TW": "（留空保持原值）"},

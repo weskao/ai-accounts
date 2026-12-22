@@ -27,6 +27,7 @@ import shlex
 import subprocess
 import sys
 import time
+import traceback
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -546,6 +547,25 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"unknown command: {cmd}", file=sys.stderr)
         return 2
     return 0
+
+
+def job_main(
+    job: Job, argv: Sequence[str] | None, commands: dict[str, Callable[[], int]], log: Callable[[str], None]
+) -> int:
+    """Entry point of an update job: one of *commands*, set up for a scheduler's bare environment."""
+    from . import migrations
+
+    args = sys.argv[1:] if argv is None else list(argv)
+    if len(args) != 1 or args[0] not in commands:
+        print(f"usage: python -m {job.module} {'|'.join(commands)}", file=sys.stderr)
+        return 2
+    u.extend_background_path()  # uv, pipx, brew and git under a minimal PATH
+    os.environ[migrations.BACKGROUND_ENV] = "1"  # inherited by the update: see migrations._repair
+    try:
+        return commands[args[0]]()
+    except Exception:  # noqa: BLE001 - nobody reads a scheduled job's stderr
+        log(traceback.format_exc())
+        return 1
 
 
 def _scheduler_footer(job: Job = AUTOSWITCH) -> str:

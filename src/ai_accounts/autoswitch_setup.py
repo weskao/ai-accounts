@@ -4,11 +4,13 @@ from __future__ import annotations
 
 
 def install() -> None:
-    """Install event hooks plus the low-frequency OS fallback."""
-    from . import autoswitch_hooks, autoswitch_timer
+    """Install event hooks plus the low-frequency OS fallback, and the AI CLI
+    update job if its setting is on (as it is by default)."""
+    from . import autoswitch_hooks, autoswitch_timer, cli_update
 
     autoswitch_timer.install()
     autoswitch_hooks.install()
+    cli_update.sync()
 
 
 def is_installed() -> bool:

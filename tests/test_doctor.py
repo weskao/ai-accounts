@@ -449,6 +449,25 @@ class DoctorOutputTest(unittest.TestCase):
         self.assertFalse(missing.ok)
         self.assertIn("ai-accounts config set auto_update true", missing.detail)
 
+    def test_cli_update_check_only_complains_once_the_user_asked_for_it(self) -> None:
+        from ai_accounts import autoswitch
+
+        def check(state):
+            with mock.patch("ai_accounts.autoswitch_timer.status", return_value=state):
+                return doctor._check_cli_update()
+
+        fix = "ai-accounts config set cli_update true"
+        self.assertEqual(check("installed"), doctor._Check(True, "on, every 1d"))
+        fresh = check("not installed")  # on by default, on a machine that never set anything up
+        self.assertTrue(fresh.ok)
+        self.assertIn(fix, fresh.detail)
+        autoswitch.save_config({"cli_update": True})
+        missing = check("not installed")
+        self.assertFalse(missing.ok)
+        self.assertIn(fix, missing.detail)
+        autoswitch.save_config({"cli_update": False})
+        self.assertEqual(check("not installed"), doctor._Check(True, "off"))
+
     def test_auto_update_is_in_both_outputs(self) -> None:
         with self._patched():
             table, as_json = io.StringIO(), io.StringIO()
@@ -458,6 +477,8 @@ class DoctorOutputTest(unittest.TestCase):
                 doctor.run_doctor(True)
         self.assertIn("ai-accounts auto-update: ", _plain(table.getvalue()))
         self.assertEqual(json.loads(as_json.getvalue())["auto_update"]["detail"], "off")
+        self.assertIn("AI CLI auto-update: ", _plain(table.getvalue()))
+        self.assertIn("on", json.loads(as_json.getvalue())["cli_update"]["detail"])
 
     def test_table_prints_the_timer_note(self) -> None:
         with self._patched(), mock.patch(

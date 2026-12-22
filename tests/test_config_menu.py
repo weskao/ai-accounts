@@ -60,10 +60,10 @@ class StateMachineCursorTest(unittest.TestCase):
 
     def test_up_from_the_top_wraps_to_the_bottom(self) -> None:
         after = cm.step(cm.MenuState(values={}), KeyEvent(Key.UP))
-        self.assertEqual(after.cursor, len(config_schema.FIELDS) - 1)
+        self.assertEqual(after.cursor, len(cm.page_rows(config_schema.FIELDS)) - 1)
 
     def test_down_from_the_bottom_wraps_to_the_top(self) -> None:
-        start = cm.MenuState(values={}, cursor=len(config_schema.FIELDS) - 1)
+        start = cm.MenuState(values={}, cursor=len(cm.page_rows(config_schema.FIELDS)) - 1)
         self.assertEqual(cm.step(start, KeyEvent(Key.DOWN)).cursor, 0)
 
     def test_unknown_keys_are_ignored_not_crashed_on(self) -> None:
@@ -351,7 +351,7 @@ class SeventhFieldTest(unittest.TestCase):
         return config_schema.FIELDS + self.EXTRA
 
     def test_a_new_int_field_edits_and_validates(self) -> None:
-        cursor = len(config_schema.FIELDS)
+        cursor = len(cm.page_rows(config_schema.FIELDS))
         state = cm.MenuState(values={"retry_limit": 3}, cursor=cursor)
         state = cm.step(state, KeyEvent(Key.ENTER), self.fields)
         self.assertEqual(state.edit_buffer, "3")
@@ -365,13 +365,13 @@ class SeventhFieldTest(unittest.TestCase):
         self.assertIn("1-9", cm.step(bad, KeyEvent(Key.ENTER), self.fields).error)
 
     def test_a_new_enum_field_cycles_off_its_own_descriptor(self) -> None:
-        cursor = len(config_schema.FIELDS) + 1
+        cursor = len(cm.page_rows(config_schema.FIELDS)) + 1
         state = cm.MenuState(values={"theme": "dark"}, cursor=cursor)
         state = cm.step(state, KeyEvent(Key.ENTER), self.fields)
         self.assertEqual(state.values["theme"], "light")
 
     def test_the_cursor_wraps_over_the_extended_tuple(self) -> None:
-        state = cm.MenuState(values={}, cursor=len(self.fields) - 1)
+        state = cm.MenuState(values={}, cursor=len(cm.page_rows(self.fields)) - 1)
         self.assertEqual(cm.step(state, KeyEvent(Key.DOWN), self.fields).cursor, 0)
 
     def test_the_extended_tuple_renders_without_touching_the_renderer(self) -> None:
