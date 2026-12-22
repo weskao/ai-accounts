@@ -406,6 +406,23 @@ def test_every_frequency_choice_has_a_length_and_a_readable_name():
         field.parse("2h")
 
 
-def test_the_settings_are_translated():
-    assert config_schema.field("auto_update").display_label("zh-TW") == "自動更新"
-    assert "檢查頻率" in config_schema.field("auto_update_interval").display_label("zh-TW")
+@pytest.mark.parametrize(
+    ("key", "english", "chinese"),
+    [
+        ("token_refresh", "Automatic token refresh", "Token 自動續期"),
+        ("update_check", "Announce new ai-accounts versions", "ai-accounts 新版本提示"),
+        ("auto_update", "Update ai-accounts automatically", "ai-accounts 版本自動更新"),
+        ("auto_update_interval", "↳ Version check interval", "↳ 版本檢查間隔"),
+    ],
+)
+def test_each_name_says_what_is_updated(key, english, chinese):
+    """A bare "Automatic updates" could mean the AI CLIs, the tokens or this tool."""
+    field = config_schema.field(key)
+    assert field.display_label("en") == english
+    assert field.display_label("zh-TW") == chinese
+
+
+def test_the_notification_setting_is_not_described_as_switch_only():
+    field = config_schema.field("notify")
+    assert "switch" not in field.display_help("en")
+    assert "切換" not in field.display_help("zh-TW")

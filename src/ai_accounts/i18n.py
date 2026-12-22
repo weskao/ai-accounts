@@ -371,7 +371,7 @@ MESSAGES: dict[str, dict[str, str]] = {
     },
     "config.notify.label": {"zh-TW": "通知方式"},
     "config.notify.help": {
-        "zh-TW": "切換時通知到哪裡：desktop（桌面）、telegram 或 none（不通知）。"
+        "zh-TW": "通知要發送到哪裡：desktop（桌面）、telegram 或 none（不通知）。"
     },
     "config.telegram_bot_token.label": {"zh-TW": "Telegram bot token"},
     "config.telegram_bot_token.help": {
@@ -403,25 +403,25 @@ MESSAGES: dict[str, dict[str, str]] = {
     "config.agy_list_cached_usage.help": {
         "zh-TW": "開啟：當前帳號即時查詢，其他帳號用上次紀錄（可能過期，agy-accounts list --refresh 更新全部）；關閉：全部即時查詢，較慢。"
     },
-    "config.token_refresh.label": {"zh-TW": "自動更新 token"},
+    "config.token_refresh.label": {"zh-TW": "Token 自動續期"},
     "config.token_refresh.help": {
-        "zh-TW": "依排程更新 OAuth token，與自動切換各自獨立。"
+        "zh-TW": "依排程為 OAuth token 續期，與自動切換各自獨立。"
     },
     "config.timer_interval_min.label": {"zh-TW": "↳ 配額檢查間隔（分鐘）"},
     "config.timer_interval_min.help": {
-        "zh-TW": "排程檢查自動切換及配額重置的間隔。Token 更新與重置券到期檢查每 30 分鐘最多執行一次。"
+        "zh-TW": "排程檢查自動切換及配額重置的間隔。Token 續期與重置券到期檢查每 30 分鐘最多執行一次。"
     },
-    "config.update_check.label": {"zh-TW": "檢查更新"},
+    "config.update_check.label": {"zh-TW": "ai-accounts 新版本提示"},
     "config.update_check.help": {
-        "zh-TW": "指令結束後，若 GitHub 有更新的 ai-accounts 版本就提示（背景查詢，每 10 分鐘最多一次）。"
+        "zh-TW": "指令結束後，若 GitHub 有新版本的 ai-accounts 就提示，不會自動安裝（背景查詢，每 10 分鐘最多一次）。"
     },
-    "config.auto_update.label": {"zh-TW": "自動更新"},
+    "config.auto_update.label": {"zh-TW": "ai-accounts 版本自動更新"},
     "config.auto_update.help": {
         "zh-TW": "由獨立的排程工作自動安裝新版 ai-accounts，並依上方的「通知方式」通知你。關機期間錯過的檢查不會累積，開機後只檢查一次。"
     },
-    "config.auto_update_interval.label": {"zh-TW": "↳ 檢查頻率"},
+    "config.auto_update_interval.label": {"zh-TW": "↳ 版本檢查間隔"},
     "config.auto_update_interval.help": {
-        "zh-TW": "自動更新多久檢查一次新版本，只在自動更新開啟時有作用。"
+        "zh-TW": "多久檢查一次 ai-accounts 新版本，只在上方的版本自動更新開啟時有作用。"
     },
     "update.available": {
         "en": "ai-accounts {latest} is available (you have {current})",

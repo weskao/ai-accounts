@@ -324,7 +324,7 @@ FIELDS: tuple[Field, ...] = (
         default="desktop",
         choices=NOTIFY_CHANNELS,
         label="Notifications",
-        help="Where a switch is announced: desktop, telegram or none.",
+        help="Where notifications are sent: desktop, telegram or none.",
         group="Notifications",
     ),
     Field(
@@ -469,7 +469,7 @@ FIELDS: tuple[Field, ...] = (
         key="update_check",
         type=bool,
         default=True,
-        label="Check for updates",
+        label="Announce new ai-accounts versions",
         help="After a command, say when a newer ai-accounts release is on GitHub (checked in the background, at most every 10 minutes).",
         group="General",
     ),
@@ -477,7 +477,7 @@ FIELDS: tuple[Field, ...] = (
         key="auto_update",
         type=bool,
         default=False,
-        label="Automatic updates",
+        label="Update ai-accounts automatically",
         help="Install a new ai-accounts release by itself, from a scheduled job of its own, and tell you through the notification channel above. Time spent powered off is caught up with a single check at boot.",
         group="General",
         drives_update_job=True,
@@ -490,8 +490,8 @@ FIELDS: tuple[Field, ...] = (
         choice_labels=lambda lang: {
             choice: i18n.t(f"elapsed.{choice[-1]}", lang=lang, n=choice[:-1]) for choice in UPDATE_INTERVALS
         },
-        label="↳ Check frequency",
-        help="How often automatic updates look for a new release. Only used while they are on.",
+        label="↳ Version check interval",
+        help="How often to look for a new ai-accounts version. Only used while the setting above is on.",
         group="General",
         drives_update_job=True,
     ),

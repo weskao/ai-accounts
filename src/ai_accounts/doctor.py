@@ -489,7 +489,7 @@ def _print_table(
     note = _timer_note(timer)
     if note:
         print(note)
-    print(f"Auto-update: {_mark(_check_auto_update())}")
+    print(f"ai-accounts auto-update: {_mark(_check_auto_update())}")
     print(f"Token storage: {_mark(token_storage)}")
     print(f"Migrations: {_mark(_check_migrations())}")
     footer = _account_tool_footer(rows, account_tool_note)

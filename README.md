@@ -120,8 +120,8 @@ manual step is required, also when you skip several releases.
 
 ### Automatic updates
 
-Off by default. Turn it on in `ai-accounts config` ("Automatic updates" and
-"Check frequency" under General), or with:
+Off by default. Turn it on in `ai-accounts config` ("Update ai-accounts
+automatically" and "Version check interval" under General), or with:
 
 ```sh
 ai-accounts config set auto_update true
@@ -132,10 +132,10 @@ This registers a scheduled job of its own (`com.ai_accounts.autoupdate`),
 independent of the auto-switch timer; turning it off removes the job.
 
 - **Missed checks do not pile up.** The job runs at login/boot and looks at when
-  the last check succeeded: after two hours powered off, a 30-minute frequency
+  the last check succeeded: after two hours powered off, a 30-minute interval
   still means one check and at most one update. Without network nothing is
   counted, and it tries again within 15 minutes (or sooner, at a shorter
-  frequency). Windows has no boot trigger, so there the first check comes
+  interval). Windows has no boot trigger, so there the first check comes
   within 15 minutes of logging in.
 - **Notifications** use the `notify` setting (desktop, Telegram or none): one when
   a release was installed, one when it was installed but `ai-accounts migrate`
