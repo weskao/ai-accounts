@@ -284,6 +284,29 @@ MESSAGES: dict[str, dict[str, str]] = {
         "en": "Next reset: {next}",
         "zh-TW": "下次重置：{next}",
     },
+    # Update results (autoswitch_timer.announce_update): one layout for ai-accounts and
+    # the AI CLIs. `.partial`: ai-accounts went in, but its data migration / hook and
+    # timer repair did not finish.
+    "notify.update.updated.title": {"en": "⬆️ Updated", "zh-TW": "⬆️ 已更新"},
+    "notify.update.mixed.title": {"en": "⚠️ Updated, some failed", "zh-TW": "⚠️ 已更新，部分失敗"},
+    "notify.update.partial.title": {"en": "⚠️ Updated, setup not finished", "zh-TW": "⚠️ 已更新，設定未完成"},
+    "notify.update.failed.title": {"en": "❌ Update failed", "zh-TW": "❌ 更新失敗"},
+    "notify.update.updated.line": {
+        "en": "✅ {name} {old} → {new}{via}",
+        "zh-TW": "✅ {name} {old} → {new}{via}",
+    },
+    "notify.update.failed.line": {
+        "en": "❌ {name} still {old}{via}\n💡 Update by hand: {command}",
+        "zh-TW": "❌ {name} 仍為 {old}{via}\n💡 手動更新：{command}",
+    },
+    "notify.update.via": {"en": " ({manager})", "zh-TW": "（{manager}）"},
+    "notify.update.migrate": {"en": "💡 Please run: ai-accounts migrate", "zh-TW": "💡 請執行：ai-accounts migrate"},
+    "notify.update.retry": {"en": "🔁 Will retry {new} automatically", "zh-TW": "🔁 將自動重試 {new}"},
+    "notify.update.changes": {"en": "📝 What changed: {url}", "zh-TW": "📝 更新內容：{url}"},
+    "notify.update.log": {"en": "📄 Log: {log}", "zh-TW": "📄 記錄檔：{log}"},
+    "cli_update.note.missing": {"en": "not installed", "zh-TW": "未安裝"},
+    "cli_update.note.manual": {"en": "update it by hand", "zh-TW": "需手動更新"},
+    "cli_update.note.failed": {"en": "last update failed", "zh-TW": "上次更新失敗"},
     # Reset-voucher (RESETS EXPIRE) reminders: `{left}` is format_elapsed's
     # "5h 12m", `{at}` the compact expiry time. `.many.title`/`.line` group
     # several the way the quota-reset wording above does.
@@ -345,7 +368,7 @@ MESSAGES: dict[str, dict[str, str]] = {
     },
     "config.notify.label": {"zh-TW": "通知方式"},
     "config.notify.help": {
-        "zh-TW": "切換時通知到哪裡：desktop（桌面）、telegram 或 none（不通知）。"
+        "zh-TW": "通知要發送到哪裡：desktop（桌面）、telegram 或 none（不通知）。"
     },
     "config.telegram_bot_token.label": {"zh-TW": "Telegram bot token"},
     "config.telegram_bot_token.help": {
@@ -377,18 +400,35 @@ MESSAGES: dict[str, dict[str, str]] = {
     "config.agy_list_cached_usage.help": {
         "zh-TW": "開啟：當前帳號即時查詢，其他帳號用上次紀錄（可能過期，agy-accounts list --refresh 更新全部）；關閉：全部即時查詢，較慢。"
     },
-    "config.token_refresh.label": {"zh-TW": "自動更新 token"},
+    "config.token_refresh.label": {"zh-TW": "Token 自動續期"},
     "config.token_refresh.help": {
-        "zh-TW": "依排程更新 OAuth token，與自動切換各自獨立。"
+        "zh-TW": "依排程為 OAuth token 續期，與自動切換各自獨立。"
     },
     "config.timer_interval_min.label": {"zh-TW": "↳ 配額檢查間隔（分鐘）"},
     "config.timer_interval_min.help": {
-        "zh-TW": "排程檢查自動切換及配額重置的間隔。Token 更新與重置券到期檢查每 30 分鐘最多執行一次。"
+        "zh-TW": "排程檢查自動切換及配額重置的間隔。Token 續期與重置券到期檢查每 30 分鐘最多執行一次。"
     },
-    "config.update_check.label": {"zh-TW": "檢查更新"},
+    "config.update_check.label": {"zh-TW": "ai-accounts 新版本提示"},
     "config.update_check.help": {
-        "zh-TW": "指令結束後，若 GitHub 有更新的 ai-accounts 版本就提示（背景查詢，每 10 分鐘最多一次）。"
+        "zh-TW": "指令結束後，若 GitHub 有新版本的 ai-accounts 就提示，不會自動安裝（背景查詢，每 10 分鐘最多一次）。"
     },
+    "config.auto_update.label": {"zh-TW": "ai-accounts 版本自動更新"},
+    "config.auto_update.help": {
+        "zh-TW": "由獨立的排程工作自動安裝新版 ai-accounts，並依上方的「通知方式」通知你。關機期間錯過的檢查不會累積，開機後只檢查一次。"
+    },
+    "config.auto_update_interval.label": {"zh-TW": "↳ 版本檢查間隔"},
+    "config.auto_update_interval.help": {
+        "zh-TW": "多久檢查一次 ai-accounts 新版本，只在上方的版本自動更新開啟時有作用。排程建立後，經過一個間隔才會第一次檢查。"
+    },
+    "config.cli_update.label": {"zh-TW": "AI CLI 自動更新"},
+    "config.cli_update.help": {
+        "zh-TW": "由排程工作自動更新已安裝的 AI CLI（codex、claude…），使用中也照樣更新，結果依「通知方式」通知你。按 Enter 可個別開關每個 CLI。"
+    },
+    "config.cli_update_interval.label": {"zh-TW": "↳ CLI 更新間隔"},
+    "config.cli_update_interval.help": {
+        "zh-TW": "多久更新一次 AI CLI，只在上方的 AI CLI 自動更新開啟時有作用。排程建立後，經過一個間隔才會第一次更新。"
+    },
+    "config.cli_update_each.help": {"zh-TW": "自動更新時包含 {name}；未安裝的 CLI 會略過。"},
     "update.available": {
         "en": "ai-accounts {latest} is available (you have {current})",
         "zh-TW": "ai-accounts {latest} 已推出（目前是 {current}）",
@@ -615,13 +655,20 @@ MESSAGES: dict[str, dict[str, str]] = {
     "group.Notifications": {"zh-TW": "通知"},
     "group.Provider behavior": {"zh-TW": "各家 CLI 行為"},
     "group.General": {"zh-TW": "一般"},
+    "group.AI CLIs": {"zh-TW": "AI CLI"},
     # ── config menu chrome (English lives at each call site as the default) ──
     "menu.keys": {
-        "zh-TW": "↑↓ 移動 · ←→ 切換 · Enter 編輯/切換 · d 還原此項 · D 全部重設"
+        "zh-TW": "↑↓ 移動 · ←→ 切換 · Enter 編輯/切換/進入 › · d 還原此項 · D 全部重設"
         " · Esc 取消 · q/Ctrl+C 離開 · 自動儲存"
+    },
+    "menu.keys_page": {
+        "zh-TW": "↑↓ 移動 · ←→/空白鍵/Enter 切換 · d 還原此項 · D 重設此頁"
+        " · q/Esc 返回 · Ctrl+C 離開 · 自動儲存"
     },
     "menu.unset": {"zh-TW": "（未設定）"},
     "menu.reset_confirm": {"zh-TW": "確定要把所有設定還原為預設值嗎？[y/N]"},
+    "menu.reset_page_confirm": {"zh-TW": "確定要把此頁的設定還原為預設值嗎？[y/N]"},
+    "menu.schedule_confirm": {"zh-TW": "已開啟，但這台電腦尚未建立排程。要現在建立嗎？[y/N]"},
     "menu.reset_field_confirm": {"zh-TW": "將「{label}」重設為 {value}？[y/N]"},
     "menu.prompt": {"zh-TW": "{label} 的新值{hint}："},
     "menu.masked_hint": {"zh-TW": "（留空保持原值）"},
@@ -693,6 +740,7 @@ MESSAGES: dict[str, dict[str, str]] = {
     "error.int": {"zh-TW": "{key} 必須是整數{bounds}，得到 {raw}"},
     "error.choice": {"zh-TW": "{key} 必須是 {choices} 之一，得到 {raw}"},
     "error.max_len": {"zh-TW": "{key} 最多 {max_len} 個字元，目前是 {length} 個"},
+    "error.scheduler": {"zh-TW": "設定已儲存，但作業系統排程沒有接受：{error}"},
     "error.notify_channel": {"zh-TW": "無效的通知方式 {channel}：必須是 {channels} 之一"},
     # ── CLI help text (translations only; English lives in each module's
     # HELP constant — same asymmetric convention as the config labels above:

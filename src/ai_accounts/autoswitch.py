@@ -113,6 +113,12 @@ def _no_store_message(key: str) -> str:
     )
 
 
+def stored_config() -> dict:
+    """The config file over the defaults, without secrets: :func:`load_config` also
+    reads the keychain, which a job waking every few minutes should not."""
+    return {**DEFAULTS, **_read_json(config_path())}
+
+
 def load_config() -> dict:
     """Stored settings layered over :data:`DEFAULTS` (unknown keys included).
 
@@ -120,7 +126,7 @@ def load_config() -> dict:
     over whatever the file holds, so a legacy plaintext token keeps working
     until the next :func:`save_config` migrates it out.
     """
-    cfg = {**DEFAULTS, **_read_json(config_path())}
+    cfg = stored_config()
     for key in _secret_keys():
         stored = secrets_store.get(key)
         if stored:
@@ -264,6 +270,11 @@ def notify(title: str, message: str, image: Path | None = None) -> bool:
 def state_path() -> Path:
     """Path to the de-duplication state, beside the config file."""
     return config_path().with_name("autoswitch-state.json")
+
+
+def update_lock_path() -> Path:
+    """Held by every timer tick and by an auto-update, so neither runs under the other."""
+    return config_path().with_name("update.lock")
 
 
 def notify_once(

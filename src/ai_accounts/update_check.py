@@ -154,18 +154,20 @@ def skip_version(cache_path: Path, version: str) -> None:
     _write_cache(cache_path, {"skipped": version})
 
 
+def is_skipped(latest: str) -> bool:
+    """True when the user chose to skip *latest* or a release after it."""
+    from . import autoswitch as aw
+
+    skipped = aw._read_json(aw.config_path().parent / "update-check.json").get("skipped")
+    skipped_parts = version_tuple(skipped) if isinstance(skipped, str) else None
+    return skipped_parts is not None and version_tuple(latest) <= skipped_parts
+
+
 def newer_release(current: str) -> str | None:
     """The latest release tag when it is newer than *current* and not
     already skipped, else None."""
-    from . import autoswitch as aw
-
     latest = update_kit.check(repo=REPO, current=current)
-    latest_parts = version_tuple(latest) if latest else None
-    if latest_parts is None:
-        return None
-    skipped = aw._read_json(aw.config_path().parent / "update-check.json").get("skipped")
-    skipped_parts = version_tuple(skipped) if isinstance(skipped, str) else None
-    if skipped_parts is not None and latest_parts <= skipped_parts:
+    if not latest or version_tuple(latest) is None or is_skipped(latest):
         return None
     return latest
 

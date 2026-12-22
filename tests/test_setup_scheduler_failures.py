@@ -17,7 +17,7 @@ def _fail_only_checked_write(cmd, **kwargs):
 
 
 def test_macos_launchctl_load_failure_is_not_reported_as_installed(tmp_path, monkeypatch):
-    monkeypatch.setattr(timer, "_launchd_plist_path", lambda: tmp_path / "agent.plist")
+    monkeypatch.setattr(timer, "_launchd_plist_path", lambda job=None: tmp_path / "agent.plist")
     monkeypatch.setattr(timer, "_tcc_blocked_source", lambda: None)
     monkeypatch.setattr(timer.u, "run", _fail_only_checked_write)
 

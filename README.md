@@ -87,6 +87,8 @@ Update, or uninstall:
 
 ```sh
 ai-accounts update          # install the newest release tag (no prompts)
+ai-accounts config set auto_update false   # before uninstalling: removes its scheduled job
+ai-accounts config set cli_update false    # same for the AI CLI updates
 uv tool uninstall ai-accounts
 ```
 
@@ -115,6 +117,96 @@ interactive *Update now*), the updater launches the **newly installed**
 `ai-accounts migrate`, which migrates local data and then repairs and verifies
 the hooks and OS timer — see "Upgrades and data migration" below. No separate
 manual step is required, also when you skip several releases.
+
+### Automatic updates
+
+**On by default**, checking once an hour. Change it in `ai-accounts config` ("Update
+ai-accounts automatically" and "Version check interval" under General), or with:
+
+```sh
+ai-accounts config set auto_update false          # off; removes the scheduled job
+ai-accounts config set auto_update true           # on, and schedule it on this computer now
+ai-accounts config set auto_update_interval 30m   # 1m 5m 15m 30m 1h 3h 6h 12h 1d (default 1h)
+```
+
+It is a scheduled job of its own (`com.ai_accounts.autoupdate`), independent of the
+auto-switch timer.
+
+- **When it starts.** `ai-accounts autoswitch setup` and an upgrade of a computer
+  that already runs an ai-accounts job or hook schedule it. Anywhere else nothing
+  runs until you use the last command above. The first check comes one interval
+  after that, which leaves time to turn it off.
+- **Missed checks do not pile up.** The job runs at login/boot and looks at when
+  the last check succeeded: after two hours powered off, a 30-minute interval
+  still means one check and at most one update. Without network nothing is
+  counted, and it tries again within 15 minutes (or sooner, at a shorter
+  interval). Windows has no boot trigger, so there the first check comes
+  within 15 minutes of logging in.
+- **Notifications** use the `notify` setting (desktop, Telegram or none): one when
+  a release was installed, one when it was installed but you still have to run
+  `ai-accounts migrate`, and one per release that failed. A failed release is
+  retried at most once an hour without repeating the message. Finding nothing new is only logged.
+- **Log:** `~/.ai-accounts/auto-update.log`, including the installer's own output;
+  past 512 KB it moves to `auto-update.log.1`, replacing the previous one.
+- **Never a downgrade.** Only a newer release is installed, and not one you
+  dismissed with *Skip until next version*. A local checkout, or an install not
+  managed by `uv tool` or `pipx`, is left alone.
+- The auto-switch timer skips its ticks while an update is being installed, so
+  no token refresh is cut off halfway.
+- **The new version is fully applied.** The installed release migrates your data
+  and re-installs the hooks, the auto-switch timer and the AI CLI job as it
+  defines them; once the result is saved and sent, it does the same to the
+  auto-update job itself. If that setup fails, it is run once more by itself before
+  you are asked to run `ai-accounts migrate`. Your settings are kept.
+
+`ai-accounts doctor` shows whether it is on and its job is registered. This
+updates ai-accounts only; the AI CLIs have a setting of their own, below. On Windows
+the install finishes in the background, so its result is reported by the next run.
+
+### Automatic updates of the AI CLIs
+
+ai-accounts can also keep the AI CLIs themselves current: `codex`, `claude`, `agy`,
+`grok`, `vibe`, `copilot`, `devin` and `opencode`. **On by default for all of them**,
+once an hour. In `ai-accounts config` (General), set "CLI update interval", and open
+"Update AI CLIs automatically" for one switch per CLI, or use:
+
+```sh
+ai-accounts config set cli_update false          # none of them; removes the scheduled job
+ai-accounts config set cli_update_codex false    # all but this one
+ai-accounts config set cli_update_interval 12h   # 1m 5m 15m 30m 1h 3h 6h 12h 1d (default 1h)
+ai-accounts config set cli_update true           # on, and schedule it on this computer now
+```
+
+- **When it starts.** `ai-accounts autoswitch setup` and an upgrade of a computer
+  that already runs an ai-accounts job or hook schedule it
+  (`com.ai_accounts.cliupdate`). Anywhere else nothing runs until you schedule it
+  from the settings page, which asks, or with the last command above. The first update
+  comes one interval after that, which leaves time to turn it off.
+- **How each CLI is updated.** By whatever installed it: `brew upgrade`,
+  `uv tool upgrade` or `pipx upgrade` for a Homebrew, uv or pipx install, and its own
+  command (`codex update`, `opencode upgrade`, …) otherwise. `vibe` asks a question
+  when it updates itself, so outside those three it has to be updated by hand, and
+  the page says so.
+- **CLIs that are not installed are skipped**, without a message; so is a launcher
+  left on `PATH` that no longer starts. One CLI going wrong never stops the others.
+- **A CLI in use is updated too.** A session that is already open keeps running
+  the version it started with until you restart it.
+- **Missed runs do not pile up**, and nothing is counted without network, as above.
+- **Notifications** use the `notify` setting: one message per run, listing the CLIs
+  that changed version and those that failed. A CLI that keeps failing is reported
+  once, until it works again. Nothing new is only logged. The layout is the same as
+  for ai-accounts itself:
+
+  ```text
+  ⬆️ Updated
+  ✅ Claude Code 2.1.352 → 2.1.360 (brew)
+  ✅ Codex 0.9.0 → 0.10.0
+  ```
+
+  The name in parentheses is the package manager that installed the CLI on this
+  computer (`brew`, `uv`, `pipx`, `npm` or `bun`), read from where it is installed.
+  When that does not tell, as for Codex here, nothing is shown.
+- **Log:** `~/.ai-accounts/cli-update.log`, with the same size limit.
 
 ### Upgrades and data migration
 
@@ -184,7 +276,10 @@ setup` takes them over on purpose. Diagnostic commands (`migrate`, `doctor`,
 
 **Repair never enables anything you did not set up.** Hooks are re-installed
 only if at least one ai-accounts Stop hook exists, and the timer only if it is
-registered: after `ai-accounts uninstall-timer` it stays off. Existing unrelated
+registered: after `ai-accounts uninstall-timer` it stays off. The exception is the
+two update jobs, whose settings are on by default: each is registered wherever another
+ai-accounts job or hook is already installed, unless you turned `auto_update` or
+`cli_update` off. Existing unrelated
 hooks, every config flag and the timer interval are preserved. The hook
 installer manages Codex, Claude and Antigravity Stop hooks; the timer covers
 the rest. A missing vendor CLI (`claude`, `codex`, `grok`, …) is reported,
@@ -717,6 +812,8 @@ set up; it reports the gap instead:
   credential store itself
 - the auto-switch timer's install state — plus a note when a timer-only setting
   (`enabled`, `token_refresh`, `reset_notify`) is on but the timer is not installed
+- whether automatic updates of ai-accounts and of the AI CLIs are on, and that
+  their scheduled jobs are registered
 - where saved-profile secrets currently live (see "Where your secrets live"
   below) — the OS credential store's label, or a plaintext-fallback reason —
   printed once for the whole run, not per provider
@@ -934,6 +1031,10 @@ Saved profiles and shared settings live under `~/.ai-accounts`:
 ~/.ai-accounts/
 ├── config.json
 ├── autoswitch-state.json
+├── auto-update-state.json    # only with automatic updates on
+├── auto-update.log           # same
+├── cli-update-state.json     # only with AI CLI updates scheduled
+├── cli-update.log            # same
 ├── dpapi/                    # Windows only: DPAPI-encrypted secret files
 ├── codex/accounts/
 ├── codex/backups/
@@ -1087,7 +1188,9 @@ behavior and notifications. Arrow keys select and change values, `d` resets
 the highlighted field to its default after a `y` confirmation naming that
 field, `D` resets every setting to its default after a `y` confirmation, and
 each change is saved as you make it — there is no separate save step. When stdin is not a
-TTY the menu falls back to a numbered prompt. On/off settings read as **On**
+TTY the menu falls back to a numbered prompt. A row ending in `›` opens a page
+of its own with Enter (`←→` or Space still switch the row itself); `q` or Esc
+goes back, and `D` there resets only that page. On/off settings read as **On**
 / **Off** there (green / dim, translated with the menu); `config get` and
 `config set` keep the scriptable `true` / `false` spelling.
 

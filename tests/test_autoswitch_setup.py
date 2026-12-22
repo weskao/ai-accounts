@@ -26,8 +26,8 @@ def test_installed_status_is_read_only(platform, tmp_path, monkeypatch):
     monkeypatch.setenv("AI_ACCOUNTS_CONFIG_JSON", str(tmp_path / "config.json"))
     launchd = tmp_path / "timer.plist"
     systemd = tmp_path / "timer.timer"
-    monkeypatch.setattr(timer, "_launchd_plist_path", lambda: launchd)
-    monkeypatch.setattr(timer, "_systemd_timer_path", lambda: systemd)
+    monkeypatch.setattr(timer, "_launchd_plist_path", lambda job=None: launchd)
+    monkeypatch.setattr(timer, "_systemd_timer_path", lambda job=None: systemd)
     if platform == "macos":
         launchd.touch()
     if platform == "linux":
@@ -59,11 +59,16 @@ class AutoswitchSetupTest(unittest.TestCase):
     def test_install_sets_up_both_the_event_hook_and_fallback_timer(self) -> None:
         with mock.patch("ai_accounts.autoswitch_timer.install") as install_timer, mock.patch(
             "ai_accounts.autoswitch_hooks.install"
-        ) as install_hooks:
+        ) as install_hooks, mock.patch("ai_accounts.cli_update.sync") as sync_cli_updates, mock.patch(
+            "ai_accounts.auto_update.sync"
+        ) as sync_auto_update:
             setup.install()
 
         install_timer.assert_called_once_with()
         install_hooks.assert_called_once_with()
+        # Both are on by default: this is where they get their jobs.
+        sync_cli_updates.assert_called_once_with()
+        sync_auto_update.assert_called_once_with()
 
     def test_status_requires_both_parts(self) -> None:
         with mock.patch("ai_accounts.autoswitch_timer.status", return_value="installed"), mock.patch(

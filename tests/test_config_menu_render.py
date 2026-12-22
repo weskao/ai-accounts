@@ -39,6 +39,14 @@ def _default_values() -> dict[str, object]:
     return values
 
 
+# Every row the menu can highlight: (page, cursor, field), the main list first.
+VIEWS = [
+    (page, cursor, field)
+    for page in (None, *dict.fromkeys(f.page for f in cs.FIELDS if f.page))
+    for cursor, field in enumerate(config_menu.page_rows(cs.FIELDS, page))
+]
+
+
 class BoxIntegrityTests(unittest.TestCase):
     def test_all_lines_share_the_same_visible_width(self) -> None:
         lines = config_menu.render("ai-accounts config", cs.FIELDS, _default_values(), cursor=0)
@@ -64,17 +72,18 @@ class BoxIntegrityTests(unittest.TestCase):
     def test_selecting_another_field_does_not_resize_the_box(self) -> None:
         widths = {
             visible_len(config_menu.render("t", cs.FIELDS, _default_values(), cursor=i)[0])
-            for i in range(len(cs.FIELDS))
+            for page, i, _ in VIEWS
+            if page is None
         }
         self.assertEqual(len(widths), 1, f"cursor-dependent widths: {widths}")
 
 
 class SchemaDrivenTests(unittest.TestCase):
     def test_every_field_gets_a_row(self) -> None:
-        lines = _clean(config_menu.render("ai-accounts config", cs.FIELDS, _default_values(), cursor=0))
-        joined = "\n".join(lines)
-        for field in cs.FIELDS:
-            self.assertIn(field.label, joined, f"missing row for {field.key}")
+        for page, _, field in VIEWS:
+            lines = _clean(config_menu.render("t", cs.FIELDS, _default_values(), cursor=0, page=page))
+            self.assertTrue(any(line[5:].startswith(field.label) for line in lines), f"missing row for {field.key}")
+        self.assertEqual({field.key for _, _, field in VIEWS}, {field.key for field in cs.FIELDS})
 
     def test_extra_field_renders_without_renderer_changes(self) -> None:
         """Proves render() dispatches off the passed-in fields tuple, not a
@@ -97,12 +106,12 @@ class SchemaDrivenTests(unittest.TestCase):
 
 class CursorTests(unittest.TestCase):
     def test_cursor_marks_the_current_row_and_only_that_row(self) -> None:
-        for cursor in range(len(cs.FIELDS)):
-            with self.subTest(cursor=cursor):
-                lines = _clean(config_menu.render("t", cs.FIELDS, _default_values(), cursor=cursor))
+        for page, cursor, field in VIEWS:
+            with self.subTest(page=page, cursor=cursor):
+                lines = _clean(config_menu.render("t", cs.FIELDS, _default_values(), cursor=cursor, page=page))
                 marked = [line for line in lines if "❯" in line]  # ❯
                 self.assertEqual(len(marked), 1)
-                self.assertIn(cs.FIELDS[cursor].label, marked[0])
+                self.assertIn(field.label, marked[0])
 
     def test_non_cursor_rows_reserve_cursor_marker_space(self) -> None:
         lines = _clean(config_menu.render("t", cs.FIELDS, _default_values(), cursor=0))
@@ -113,7 +122,7 @@ class CursorTests(unittest.TestCase):
             if line.startswith("│    ") and any(field.label in line for field in cs.FIELDS[1:])
         ]
         self.assertTrue(selected.startswith("│  ❯ "))
-        self.assertEqual(len(unselected), len(cs.FIELDS) - 1)
+        self.assertEqual(len(unselected), len(config_menu.page_rows(cs.FIELDS)) - 1)
 
 
 class UnsetValueTests(unittest.TestCase):
@@ -131,13 +140,14 @@ class MaskingTests(unittest.TestCase):
         cursor position — including while the masked row itself is being
         edited, since the buffer holds only the newly typed text (the stored
         secret is never seeded into it; see MaskedFieldEditTest)."""
-        for cursor in range(len(cs.FIELDS)):
+        for page, cursor, _ in VIEWS:
             for editing in (False, True):
                 lines = config_menu.render(
                     "t",
                     cs.FIELDS,
                     _default_values(),
                     cursor=cursor,
+                    page=page,
                     editing=editing,
                     edit_buffer="unrelated-typed-text" if editing else "",
                 )
@@ -557,13 +567,14 @@ class TerminalClampTests(unittest.TestCase):
     Chinese frame did fit and left the wrapped English one above it.
     """
 
-    def _frames(self, columns: str):
+    def _frames(self, columns: str, pages=(None, "cli_update")):
         with mock.patch.dict(os.environ, {"COLUMNS": columns}):
             _present.reset_layout_cache()
             for language in ("en", "zh-TW"):
                 values = {**_default_values(), "language": language, "layout": "wide"}
-                for cursor in range(len(cs.FIELDS)):
-                    yield language, cursor, config_menu.render("t", cs.FIELDS, values, cursor=cursor)
+                for page, cursor, _ in VIEWS:
+                    if page in pages:
+                        yield language, cursor, config_menu.render("t", cs.FIELDS, values, cursor=cursor, page=page)
 
     def test_wide_box_never_exceeds_the_terminal_width(self) -> None:
         for columns in ("60", "80", "100", "120", "200"):
@@ -578,7 +589,7 @@ class TerminalClampTests(unittest.TestCase):
         narrower one cannot cover the wider one it replaces."""
         for columns in ("80", "100", "120"):
             widths = {
-                visible_len(lines[0]) for _, _, lines in self._frames(columns)
+                visible_len(lines[0]) for _, _, lines in self._frames(columns, pages=(None,))
             }
             with self.subTest(columns=columns):
                 self.assertEqual(len(widths), 1, f"language/cursor resized the box: {widths}")
