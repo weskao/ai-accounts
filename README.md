@@ -183,6 +183,8 @@ ai-accounts config set cli_update true           # on, and schedule it on this c
   command (`codex update`, `opencode upgrade`, …) otherwise. `vibe` asks a question
   when it updates itself, so outside those three it has to be updated by hand, and
   the page says so.
+- **Where the job looks.** On the `PATH` of the shell that scheduled it, without
+  relative entries, `node_modules`, virtualenv folders and folders anyone can write to.
 - **CLIs that are not installed are skipped**, without a message; so is a launcher
   left on `PATH` that no longer starts. One CLI going wrong never stops the others.
 - **A CLI in use is updated too.** A session that is already open keeps running

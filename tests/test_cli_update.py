@@ -502,6 +502,25 @@ def test_the_job_finds_clis_that_only_the_users_shell_has_on_its_path(jobs, worl
     assert json.loads(cu.state_path().read_text(encoding="utf-8"))["path"] == shell_path
 
 
+def test_the_job_drops_saved_path_entries_that_others_could_fill(tmp_path, monkeypatch):
+    kept, project, venv, shared = (
+        tmp_path / name for name in ("kept", "app/node_modules/.bin", "env/bin", "shared")
+    )
+    for folder in (kept, project, venv, shared):
+        folder.mkdir(parents=True)
+    (venv.parent / "pyvenv.cfg").write_text("", encoding="utf-8")
+    shared.chmod(0o777)
+    saved = [str(project), str(venv), str(shared), "bin", "", str(tmp_path / "gone"), str(kept)]
+    u.atomic_write_json(cu.state_path(), {"path": os.pathsep.join(saved)})
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "bin").mkdir()
+    monkeypatch.setenv("PATH", "/usr/bin")
+    monkeypatch.setattr(cu, "run_once", lambda: 0)
+    assert cu._run() == 0
+    expected = [str(kept), "/usr/bin"] if os.name != "nt" else [str(shared), str(kept), "/usr/bin"]
+    assert os.environ["PATH"] == os.pathsep.join(expected)
+
+
 def test_a_crash_is_logged_and_other_arguments_are_refused(monkeypatch, capsys):
     monkeypatch.setenv(migrations.BACKGROUND_ENV, "")
     monkeypatch.setenv("PATH", os.environ["PATH"])

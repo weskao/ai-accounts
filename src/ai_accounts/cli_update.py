@@ -21,6 +21,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import stat
 import subprocess
 import time
 import urllib.error
@@ -237,10 +238,24 @@ def run_once(now: float | None = None) -> int:
     return 0
 
 
+def _trusted_folder(folder: str) -> bool:
+    """Whether the job may run programs from this entry of the saved PATH: not one
+    that depends on the working directory, belongs to a project, or anyone can write."""
+    path = Path(folder)
+    if not path.is_absolute() or "node_modules" in path.parts or (path.parent / "pyvenv.cfg").is_file():
+        return False
+    try:
+        mode = path.stat().st_mode
+    except OSError:
+        return False
+    return u.IS_WINDOWS or not mode & stat.S_IWOTH  # Windows reports every folder as writable
+
+
 def _run() -> int:
     # First, so that with two copies of a CLI the one the user runs is updated.
     if path := aw._read_json(state_path()).get("path"):
-        os.environ["PATH"] = os.pathsep.join(dict.fromkeys([*str(path).split(os.pathsep), *os.get_exec_path()]))
+        saved = filter(_trusted_folder, str(path).split(os.pathsep))
+        os.environ["PATH"] = os.pathsep.join(dict.fromkeys([*saved, *os.get_exec_path()]))
     return run_once()
 
 
