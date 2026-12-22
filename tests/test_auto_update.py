@@ -36,6 +36,8 @@ class World:
         self.installed = "9.0.0"
         self.install_works = True
         self.exit_code: int | None = 0
+        self.migrate_works = True
+        self.migrations = 0
         self.checks = 0
         self.updates = 0
         self.sent: list[tuple[str, str]] = []
@@ -53,6 +55,10 @@ class World:
             self.installed = self.latest.lstrip("v")
         return self.exit_code
 
+    def migrate(self):
+        self.migrations += 1
+        return self.migrate_works
+
     def notify(self, title, message, image=None):
         self.sent.append((title, message))
         return True
@@ -67,6 +73,7 @@ def world(monkeypatch):
     monkeypatch.setattr(u, "IS_WINDOWS", False)
     monkeypatch.setattr(au, "_installed_version", lambda: world.installed)
     monkeypatch.setattr(au, "_run_update", world.update)
+    monkeypatch.setattr(au, "_migrate", world.migrate)
     monkeypatch.setattr(au, "_apply_new_job", lambda: world.applied.append((world.installed, len(world.sent))))
     monkeypatch.setattr(aw, "notify", world.notify)
     aw.save_config({"auto_update": True, "auto_update_interval": "30m", "language": "en"})
@@ -147,6 +154,7 @@ def test_a_newer_release_is_installed_once_and_announced(world):
         "✅ ai-accounts 9.0.0 → 9.1.0 (uv)\n\n"
         "📝 What changed: https://github.com/weskao/ai-accounts/releases/tag/v9.1.0",
     )]
+    assert world.migrations == 0  # `update` already did it
     assert "9.0.0 → 9.1.0" in log_text()
 
 
@@ -257,13 +265,42 @@ def test_a_new_release_is_tried_right_after_another_one_failed(world):
 
 
 def test_an_installed_release_whose_setup_failed_says_how_to_finish(world):
-    world.exit_code = 1  # the package went in; `migrate` did not
+    world.exit_code, world.migrate_works = 1, False  # the package went in; `migrate` did not, twice
     au.run_once(T0)
     log = str(au.log_path()).replace(str(Path.home()), "~", 1)
     assert world.sent == [(
         "⚠️ Updated, setup not finished",
         f"✅ ai-accounts 9.0.0 → 9.1.0 (uv)\n💡 Please run: ai-accounts migrate\n\n📄 Log: {log}",
     )]
+
+
+def test_a_failed_setup_is_run_again_before_the_user_is_asked_to(world):
+    world.exit_code = 1
+    au.run_once(T0)
+    assert world.migrations == 1
+    assert [title for title, _ in world.sent] == ["⬆️ Updated"]
+
+
+def test_the_result_is_reported_once_when_two_runs_find_it(world, monkeypatch):
+    """cron starts a run per minute, also while another one is still finishing the setup."""
+    monkeypatch.setattr(u, "IS_WINDOWS", True)
+    au.run_once(T0)
+    monkeypatch.setattr(au, "_SETTLE_WAIT_SEC", 0)
+
+    def migrate():
+        au.run_once(T0 + MIN)
+        return world.migrate()
+
+    monkeypatch.setattr(au, "_migrate", migrate)
+    au.run_once(T0 + MIN)
+    assert (world.migrations, len(world.sent)) == (1, 1)
+
+
+def test_the_setup_runs_as_the_installed_release(monkeypatch):
+    ran = []
+    monkeypatch.setattr(u, "run_logged", lambda cmd, log, *, timeout, env: ran.append((cmd, env)) or 0)
+    assert au._migrate() is True
+    assert ran == [([sys.executable, "-m", "ai_accounts.ai_accounts", "migrate"], {migrations.PATH_RUNTIME_ENV: "1"})]
 
 
 def test_an_update_waits_for_a_timer_tick_and_does_not_count_as_checked(world, monkeypatch):
@@ -300,6 +337,7 @@ def test_windows_reports_the_result_on_the_tick_after_the_background_install(wor
     world.installed = "9.1.0"
     au.run_once(T0 + 2 * MIN)
     assert ["9.0.0 → 9.1.0" in body for _, body in world.sent] == [True]
+    assert world.migrations == 1  # the installer ran alone: nothing had applied the new version yet
 
 
 def test_an_interrupted_install_is_reported_as_failed_after_the_limit(world):

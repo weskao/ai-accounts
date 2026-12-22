@@ -139,8 +139,8 @@ independent of the auto-switch timer; turning it off removes the job.
   interval). Windows has no boot trigger, so there the first check comes
   within 15 minutes of logging in.
 - **Notifications** use the `notify` setting (desktop, Telegram or none): one when
-  a release was installed, one when it was installed but `ai-accounts migrate`
-  still has to finish, and one per release that failed. A failed release is
+  a release was installed, one when it was installed but you still have to run
+  `ai-accounts migrate`, and one per release that failed. A failed release is
   retried at most once an hour without repeating the message. Finding nothing new is only logged.
 - **Log:** `~/.ai-accounts/auto-update.log`, including the installer's own output;
   past 512 KB it moves to `auto-update.log.1`, replacing the previous one.
@@ -152,7 +152,8 @@ independent of the auto-switch timer; turning it off removes the job.
 - **The new version is fully applied.** The installed release migrates your data
   and re-installs the hooks, the auto-switch timer and the AI CLI job as it
   defines them; once the result is saved and sent, it does the same to the
-  auto-update job itself. Your settings are kept.
+  auto-update job itself. If that setup fails, it is run once more by itself before
+  you are asked to run `ai-accounts migrate`. Your settings are kept.
 
 `ai-accounts doctor` shows whether it is on and its job is registered. This
 updates ai-accounts only; the AI CLIs have a setting of their own, below. On Windows

@@ -29,16 +29,19 @@ import update_kit
 from . import _utils as u
 from . import autoswitch as aw
 from . import autoswitch_timer as at
-from . import config_schema, i18n, update_check
+from . import config_schema, i18n, migrations, update_check
 
 JOB = at.Job(
     "com.ai_accounts.autoupdate", "ai_accounts.auto_update", "# ai-accounts-autoupdate", "ai-accounts auto-update"
 )
 _CHECK_TIMEOUT_SEC = 20
 _LOCK_WAIT_SEC = 10 * 60  # a timer tick refreshing every provider's token can take minutes
+_SETTLE_WAIT_SEC = 60
 _INSTALL_LIMIT_SEC = 15 * 60
+_MIGRATE_LIMIT_SEC = 5 * 60
 _RETRY_FAILED_SEC = 60 * 60
 _UPDATE_CMD = [sys.executable, "-m", "ai_accounts.ai_accounts", "update"]
+_MIGRATE_CMD = [sys.executable, "-m", "ai_accounts.ai_accounts", "migrate"]
 
 
 def state_path() -> Path:
@@ -90,6 +93,12 @@ def _run_update() -> int | None:
     return u.run_logged(_UPDATE_CMD, log_path(), timeout=_INSTALL_LIMIT_SEC)
 
 
+def _migrate() -> bool:
+    """Let the installed release migrate the data and repair the hooks and the other jobs."""
+    env = {migrations.PATH_RUNTIME_ENV: "1"}  # it IS the installed runtime
+    return u.run_logged(_MIGRATE_CMD, log_path(), timeout=_MIGRATE_LIMIT_SEC, env=env) == 0
+
+
 def _apply_new_job() -> None:
     """Register the job again as the installed release defines it.
 
@@ -118,16 +127,20 @@ def _settle(state: dict, now: float, code: int | None = None) -> bool:
 
     *code* is the update's exit status when this process saw it end. Without one
     (Windows installs after we exit; a power cut) the installed version decides.
+    The caller holds the update lock, so one run at a time gets here.
     """
     pending = state["pending"]
     old, new = pending["from"], pending["version"].lstrip("v")
     installed = update_check.version_tuple(_installed_version()) or ()
     if installed >= update_check.version_tuple(new):
+        # 0: `update` migrated too. Otherwise that failed, or the install outlived the
+        # process that would have done it. Before `pending` goes: a power cut repeats it.
+        done = code == 0 or _migrate()
         del state["pending"]
         state.pop("failed", None)
         u.atomic_write_json(state_path(), state)
-        _log(f"updated {old} → {new}" + (f", but setup exited {code}" if code else ""))
-        outcome = "partial" if code else "updated"
+        _log(f"updated {old} → {new}" + ("" if done else ", but its setup did not finish; run: ai-accounts migrate"))
+        outcome = "updated" if done else "partial"
     elif code is None and 0 <= now - pending["at"] < _INSTALL_LIMIT_SEC:
         return False
     else:
@@ -160,8 +173,11 @@ def run_once(now: float | None = None) -> int:
     if not aw.config_flag("auto_update", aw.stored_config()):
         return 0
     state = aw._read_json(state_path())
-    if state.get("pending") and not _settle(state, now):
-        return 0
+    if state.get("pending"):
+        with u.file_lock(aw.update_lock_path(), timeout=_SETTLE_WAIT_SEC) as free:
+            state = aw._read_json(state_path())  # the run that held the lock may have settled it
+            if not free or (state.get("pending") and not _settle(state, now)):
+                return 0
     if not u.check_due(state.get("checked_at"), now, _interval_sec(), tick_sec()):
         return 0
     try:
@@ -183,8 +199,8 @@ def run_once(now: float | None = None) -> int:
         u.atomic_write_json(state_path(), state)
         _log(f"updating {current} → {latest.lstrip('v')}")
         code = _run_update()
-    if code is not None and not u.IS_WINDOWS:  # Windows installs only after this process exits
-        _settle(state, now, code)
+        if code is not None and not u.IS_WINDOWS:  # Windows installs only after this process exits
+            _settle(state, now, code)
     return 0
 
 
