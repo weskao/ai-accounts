@@ -160,6 +160,37 @@ def test_the_message_names_the_product_and_what_updated_it(world, tmp_path, monk
     assert world.messages == [expected]
 
 
+@posix_only
+@pytest.mark.parametrize(
+    ("installed_at", "manager"),
+    [
+        ("Caskroom/codex/0.9.0", "brew"),
+        ("Cellar/codex/0.9.0/libexec/lib/node_modules/@openai/codex/bin", "brew"),
+        ("uv/tools/codex/bin", "uv"),
+        ("pipx/venvs/codex/bin", "pipx"),
+        (".nvm/versions/node/v22.0.0/lib/node_modules/@openai/codex/bin", "npm"),
+        (".bun/install/global/node_modules/@openai/codex/bin", "bun"),
+        (".config/yarn/global/node_modules/@openai/codex/bin", ""),  # not one we can tell: say nothing
+        (".local/share/codex", ""),
+    ],
+)
+def test_the_manager_is_read_from_where_the_cli_is_installed(world, tmp_path, installed_at, manager):
+    world.cli("codex", at=tmp_path / installed_at)
+    assert cu.installed_by(str(world.bin / "codex")) == manager
+
+
+def test_an_npm_shim_on_windows_is_recognised():
+    assert cu.installed_by("/Users/someone/AppData/Roaming/npm/codex.CMD") == "npm"
+
+
+@posix_only
+def test_a_cli_that_updates_itself_still_names_its_manager(world, tmp_path):
+    world.cli("codex", at=tmp_path / "lib/node_modules/@openai/codex/bin")
+    cu.run_once(T0)
+    assert world.calls() == ["codex update"]
+    assert world.messages == [("⬆️ Updated", "✅ Codex 1.0.0 → 1.1.0 (npm)")]
+
+
 def test_every_provider_has_a_product_name():
     assert all(p.name for p in PROVIDERS)
 

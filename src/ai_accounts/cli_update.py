@@ -49,6 +49,11 @@ _MANAGERS = (
     (re.compile(r"/uv/tools/([^/]+)/"), ("uv", "tool", "upgrade")),
     (re.compile(r"/pipx/venvs/([^/]+)/"), ("pipx", "upgrade")),
 )
+# Managers a CLI's own update command drives by itself; they are only named in messages.
+_NODE_MANAGERS = (
+    (re.compile(r"/\.bun/install/global/node_modules/"), "bun"),
+    (re.compile(r"/lib/node_modules/|/npm/[^/]+\.cmd$", re.IGNORECASE), "npm"),
+)
 
 
 def state_path() -> Path:
@@ -99,6 +104,13 @@ def update_command(provider: Provider, binary: str) -> list[str] | None:
         if found := location.search(installed_at):
             return [*command, found[1]]
     return [binary, *provider.update] if provider.update else None
+
+
+def installed_by(binary: str) -> str:
+    """The package manager that installed the CLI at *binary*, or "" when its location does not tell."""
+    installed_at = Path(binary).resolve().as_posix()
+    managers = (*((location, command[0]) for location, command in _MANAGERS), *_NODE_MANAGERS)
+    return next((name for location, name in managers if location.search(installed_at)), "")
 
 
 def note(key: str, lang: str | None = None) -> str:
@@ -171,8 +183,7 @@ def _update_all(state: dict, targets: list[tuple[Provider, str]]) -> None:
         repeated = (seen.get(provider.key) or {}).get("failed")
         seen[provider.key] = {"version": after or before, "failed": not worked}
         u.atomic_write_json(state_path(), state)
-        # Only a package manager is worth naming; the rest updated themselves.
-        manager = "" if command[0] == binary else command[0]
+        manager = installed_by(shutil.which(provider.binary) or binary)
         if worked and after != before:
             updated.append(at.update_line("updated", provider.name, before, manager=manager, new=after))
         elif not worked and not repeated:  # said once per failing streak, not every day

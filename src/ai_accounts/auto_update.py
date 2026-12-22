@@ -40,6 +40,7 @@ _SETTLE_WAIT_SEC = 60
 _INSTALL_LIMIT_SEC = 15 * 60
 _MIGRATE_LIMIT_SEC = 5 * 60
 _RETRY_FAILED_SEC = 60 * 60
+_MANAGERS = ("uv", "pipx")  # the install kinds `update` can upgrade; the others name no manager
 _UPDATE_CMD = [sys.executable, "-m", "ai_accounts.ai_accounts", "update"]
 _MIGRATE_CMD = [sys.executable, "-m", "ai_accounts.ai_accounts", "migrate"]
 
@@ -81,7 +82,7 @@ def _reason_to_wait(latest: str, state: dict, now: float) -> str | None:
     if update_check.is_skipped(latest):
         return f"{latest} is available but was skipped by the user"
     kind = update_kit.install_kind(update_check.DIST)[0]
-    if kind not in ("uv", "pipx"):  # `update` would replace a checkout with the release
+    if kind not in _MANAGERS:  # `update` would replace a checkout with the release
         return f"{latest} is available, but a {kind} install is never updated automatically"
     failed = state.get("failed") or {}
     if failed.get("version") == latest and 0 <= now - failed["at"] < _RETRY_FAILED_SEC:
@@ -152,7 +153,8 @@ def _settle(state: dict, now: float, code: int | None = None) -> bool:
         if repeated:
             return True
         outcome = "failed"
-    manager = update_kit.install_kind(update_check.DIST)[0]
+    kind = update_kit.install_kind(update_check.DIST)[0]
+    manager = kind if kind in _MANAGERS else ""
     if outcome == "failed":
         line = at.update_line("failed", update_check.DIST, old, manager=manager, command="ai-accounts update")
         at.announce_update(outcome, f"{line}\n{i18n.t('notify.update.retry', new=new)}", log=log_path())

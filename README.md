@@ -196,6 +196,10 @@ ai-accounts config set cli_update true           # on, and schedule it on this c
   ✅ Claude Code 2.1.352 → 2.1.360 (brew)
   ✅ Codex 0.9.0 → 0.10.0
   ```
+
+  The name in parentheses is the package manager that installed the CLI on this
+  computer (`brew`, `uv`, `pipx`, `npm` or `bun`), read from where it is installed.
+  When that does not tell, as for Codex here, nothing is shown.
 - **Log:** `~/.ai-accounts/cli-update.log`, with the same size limit.
 
 ### Upgrades and data migration

@@ -362,6 +362,19 @@ def test_notifications_follow_the_configured_language(world):
     )]
 
 
+@pytest.mark.parametrize(
+    ("kind", "via"), [("uv", " (uv)"), ("pipx", " (pipx)"), ("unknown", ""), ("dev", "")]
+)
+@pytest.mark.parametrize("works", [True, False])
+def test_only_a_detected_manager_is_named(world, monkeypatch, kind, via, works):
+    monkeypatch.setattr(update_kit, "install_kind", lambda dist: (kind, None))
+    world.installed = "9.1.0" if works else "9.0.0"
+    state = {"pending": {"version": "v9.1.0", "from": "9.0.0", "at": T0}}
+    assert au._settle(state, T0, 0 if works else 1)
+    line = "✅ ai-accounts 9.0.0 → 9.1.0" if works else "❌ ai-accounts still 9.0.0"
+    assert world.sent[0][1].splitlines()[0] == line + via
+
+
 def test_the_log_is_size_capped(world):
     world.latest = "v9.0.0"
     au.log_path().write_text("x" * (u.LOG_MAX_BYTES + 1), encoding="utf-8")
