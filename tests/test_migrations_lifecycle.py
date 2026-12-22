@@ -305,6 +305,21 @@ def test_non_interactive_runs_never_repair(home, integ, monkeypatch):
     assert integ.calls == []
 
 
+@pytest.mark.skipif(os.name == "nt", reason="needs symlinks")
+def test_an_install_owns_its_jobs_under_either_interpreter_name(tmp_path, monkeypatch):
+    # uv starts an editable install as bin/python and a regular one as bin/python3.
+    base = tmp_path / "python3.13"
+    base.touch()
+    for venv in ("tool", "other"):
+        (tmp_path / venv).mkdir()
+        (tmp_path / venv / "python").symlink_to(base)
+        (tmp_path / venv / "python3").symlink_to("python")
+    monkeypatch.delenv(mig.PATH_RUNTIME_ENV, raising=False)
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "tool/python3"))
+    assert mig._owns({"integrations": {"executable": str(tmp_path / "tool/python")}})
+    assert not mig._owns({"integrations": {"executable": str(tmp_path / "other/python")}})
+
+
 def test_another_live_runtime_owns_the_integrations(home, integ, tty, tmp_path):
     other = tmp_path / "other-python"
     other.write_text("", encoding="utf-8")

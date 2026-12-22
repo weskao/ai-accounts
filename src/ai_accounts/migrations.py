@@ -549,7 +549,9 @@ def _owns(state: dict) -> bool:
         return True
     owner = (state.get("integrations") or {}).get("executable")
     if owner:
-        return owner == sys.executable or not Path(str(owner)).exists()
+        path, here = Path(str(owner)), Path(sys.executable)
+        # One install runs as bin/python or bin/python3; a venv's own folder tells installs apart.
+        return not path.exists() or (path.parent == here.parent and path.samefile(here))
     return _is_path_runtime()
 
 
