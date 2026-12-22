@@ -184,7 +184,8 @@ ai-accounts config set cli_update true           # on, and schedule it on this c
   comes one interval after that, which leaves time to turn it off.
 - **How each CLI is updated.** By whatever installed it: `brew upgrade`,
   `uv tool upgrade` or `pipx upgrade` for a Homebrew, uv or pipx install, and its own
-  command (`codex update`, `opencode upgrade`, …) otherwise. `vibe` asks a question
+  command (`codex update`, `opencode upgrade`, …) otherwise. A shell script of your
+  own that starts the CLI is looked through to the install behind it. `vibe` asks a question
   when it updates itself, so outside those three it has to be updated by hand, and
   the page says so.
 - **CLIs that are not installed are skipped**, without a message; so is a launcher
