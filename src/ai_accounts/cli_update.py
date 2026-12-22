@@ -217,6 +217,8 @@ def run_once(now: float | None = None) -> int:
         if not free:
             _log("ai-accounts is busy; trying again on the next run")
             return 0
+        if aw._read_json(state_path()).get("checked_at") != state.get("checked_at"):
+            return 0  # cron starts a run per minute regardless: another one did the work while this one waited
         state["checked_at"] = now  # before the work: a power cut must not start it all over again
         u.atomic_write_json(state_path(), state)
         _update_all(state, targets)

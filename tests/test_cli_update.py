@@ -6,6 +6,7 @@ network probe and the notifier are replaced at their boundaries.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
@@ -276,7 +277,22 @@ def test_it_waits_while_ai_accounts_itself_is_busy(world, monkeypatch):
     assert world.calls() == ["codex update"]
 
 
-@pytest.mark.parametrize(("interval", "tick"), [("1h", 15 * MIN), ("1d", 15 * MIN)])
+@posix_only
+def test_a_run_that_waited_for_another_one_does_not_repeat_its_work(world, monkeypatch):
+    # cron starts a run every minute at a 1-minute interval, however long the last one takes.
+    world.cli("codex")
+
+    @contextlib.contextmanager
+    def lock_after_another_run(path, timeout):
+        cu.state_path().write_text(json.dumps({"checked_at": T0 + 30}), encoding="utf-8")
+        yield True
+
+    monkeypatch.setattr(u, "file_lock", lock_after_another_run)
+    cu.run_once(T0)
+    assert world.calls() == []
+
+
+@pytest.mark.parametrize(("interval", "tick"), [("1m", MIN), ("1h", 15 * MIN), ("1d", 15 * MIN)])
 def test_the_job_wakes_often_enough_to_retry_soon_after_an_offline_boot(interval, tick):
     aw.save_config({"cli_update_interval": interval})
     assert cu.tick_sec() == tick

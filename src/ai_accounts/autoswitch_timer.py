@@ -112,6 +112,19 @@ def _cron_line(interval_sec: int, job: Job = AUTOSWITCH) -> str:
     return f"*/{minutes} * * * * {_run_command(job)} {job.cron_tag}"
 
 
+def _run_scheduler(cmd: Sequence[str], *, check: bool = False, **kwargs) -> None:
+    """Run a command that changes the OS scheduler and repeat its errors on ``sys.stderr``.
+
+    Never straight to the terminal: the config menu saves while its frame is on
+    screen and collects ``sys.stderr``, which a child process would write past.
+    """
+    done = u.run(cmd, capture_output=True, errors="replace", **kwargs)
+    if done.stderr and done.stderr.strip():
+        u.log_yellow(done.stderr.strip())
+    if check:
+        done.check_returncode()
+
+
 # ── install ───────────────────────────────────────────────────────────────
 
 # shortcut: only the three folders macOS commonly gates; extend if another shows up.
@@ -142,7 +155,7 @@ def _install_macos(interval_sec: int, job: Job = AUTOSWITCH) -> None:
     # already-loaded plist on its OLD StartInterval, so rewriting the file alone
     # makes "change the interval" silently do nothing.
     if plist_path.is_file():
-        u.run(["launchctl", "unload", str(plist_path)])
+        _run_scheduler(["launchctl", "unload", str(plist_path)])
     plist_path.parent.mkdir(parents=True, exist_ok=True)
     plist_path.write_bytes(
         plistlib.dumps(
@@ -159,7 +172,7 @@ def _install_macos(interval_sec: int, job: Job = AUTOSWITCH) -> None:
             }
         )
     )
-    u.run(["launchctl", "load", str(plist_path)], check=True)
+    _run_scheduler(["launchctl", "load", str(plist_path)], check=True)
 
 
 def _install_linux_systemd(interval_sec: int, job: Job = AUTOSWITCH) -> None:
@@ -178,9 +191,9 @@ def _install_linux_systemd(interval_sec: int, job: Job = AUTOSWITCH) -> None:
     )
     # Reload before restarting: systemd caches unit contents, so a re-install
     # with a new interval is ignored until it re-reads them.
-    u.run(["systemctl", "--user", "daemon-reload"], check=True)
-    u.run(["systemctl", "--user", "enable", f"{job.label}.timer"], check=True)
-    u.run(["systemctl", "--user", "restart", f"{job.label}.timer"], check=True)
+    _run_scheduler(["systemctl", "--user", "daemon-reload"], check=True)
+    _run_scheduler(["systemctl", "--user", "enable", "--quiet", f"{job.label}.timer"], check=True)
+    _run_scheduler(["systemctl", "--user", "restart", f"{job.label}.timer"], check=True)
 
 
 def _install_linux_cron(interval_sec: int, job: Job = AUTOSWITCH) -> None:
@@ -193,7 +206,7 @@ def _install_linux_cron(interval_sec: int, job: Job = AUTOSWITCH) -> None:
     # OnBootSec — otherwise a reset that happened while the machine was off
     # waits for the next */N slot. Same tag, so uninstall drops both lines.
     lines.append(f"@reboot {_run_command(job)} {job.cron_tag}")
-    u.run(["crontab", "-"], input="\n".join(lines) + "\n", check=True)
+    _run_scheduler(["crontab", "-"], input="\n".join(lines) + "\n", check=True)
 
 
 def _install_linux(interval_sec: int, job: Job = AUTOSWITCH) -> None:
@@ -205,7 +218,7 @@ def _install_linux(interval_sec: int, job: Job = AUTOSWITCH) -> None:
 
 def _install_windows(interval_sec: int, job: Job = AUTOSWITCH) -> None:
     minutes = max(1, interval_sec // 60)
-    u.run(
+    _run_scheduler(
         [
             "schtasks",
             "/Create",
@@ -252,7 +265,7 @@ def install(interval_sec: int | None = None, job: Job = AUTOSWITCH) -> None:
 def _uninstall_macos(job: Job = AUTOSWITCH) -> None:
     plist_path = _launchd_plist_path(job)
     if plist_path.exists():
-        u.run(["launchctl", "unload", str(plist_path)])
+        _run_scheduler(["launchctl", "unload", str(plist_path)])
         plist_path.unlink()
 
 
@@ -261,13 +274,13 @@ def _uninstall_linux_cron(job: Job = AUTOSWITCH) -> None:
     lines = [
         line for line in (existing.stdout or "").splitlines() if job.cron_tag not in line
     ]
-    u.run(["crontab", "-"], input="\n".join(lines) + ("\n" if lines else ""))
+    _run_scheduler(["crontab", "-"], input="\n".join(lines) + ("\n" if lines else ""))
 
 
 def _uninstall_linux(job: Job = AUTOSWITCH) -> None:
     timer_path = _systemd_timer_path(job)
     if timer_path.exists():
-        u.run(["systemctl", "--user", "disable", "--now", f"{job.label}.timer"])
+        _run_scheduler(["systemctl", "--user", "disable", "--quiet", "--now", f"{job.label}.timer"])
         timer_path.unlink()
         _systemd_service_path(job).unlink(missing_ok=True)
     else:
@@ -275,7 +288,7 @@ def _uninstall_linux(job: Job = AUTOSWITCH) -> None:
 
 
 def _uninstall_windows(job: Job = AUTOSWITCH) -> None:
-    u.run(["schtasks", "/Delete", "/TN", job.label, "/F"])
+    _run_scheduler(["schtasks", "/Delete", "/TN", job.label, "/F"])
 
 
 def uninstall(job: Job = AUTOSWITCH) -> None:

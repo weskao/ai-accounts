@@ -11,6 +11,7 @@ from dataclasses import replace
 
 import pytest
 
+from ai_accounts import _utils as u
 from ai_accounts import autoswitch as aw
 from ai_accounts import autoswitch_timer as at
 from ai_accounts import config_menu as cm
@@ -195,7 +196,7 @@ def test_opening_a_page_whose_job_is_missing_offers_to_schedule_it(monkeypatch):
 
 
 def test_declining_to_schedule_saves_nothing_and_stays_on_the_page(monkeypatch):
-    text, saved = run(monkeypatch, *to_cli_page(), char("n"), DOWN, DOWN, RIGHT)
+    text, saved = run(monkeypatch, *to_cli_page(), char("n"), DOWN, RIGHT)
     assert saved == [{"cli_update_codex": False}]
 
 
@@ -203,6 +204,45 @@ def test_a_scheduled_or_switched_off_page_asks_nothing(monkeypatch):
     assert "not scheduled" not in run(monkeypatch, *to_cli_page(), scheduled=True)[0]
     switched_off = [*to_cli_page()[:-1], RIGHT, ENTER]
     assert "not scheduled" not in run(monkeypatch, *switched_off)[0]
+
+
+# ── a save that has something to say ─────────────────────────────────────────
+
+
+WARNING = "⚠️  ai-accounts is installed from ~/Documents,\nso the timer will fail"
+
+
+def run_saying(capsys, *events):
+    """The menu with a save that warns, each keypress waiting for the last save to end."""
+    saver = cm._Saver(save=lambda updates: u.log_yellow(WARNING))
+    keys = iter(events)
+    on_stderr: list[str] = []
+
+    def read():
+        if (worker := saver._worker) is not None:
+            worker.join()
+        on_stderr.append(capsys.readouterr().err)
+        return next(keys, KeyEvent(Key.CTRL_C))
+
+    out = io.StringIO()
+    cm.run_menu("t", FIELDS, {f.key: True for f in FIELDS}, read=read, out=out, saver=saver)
+    return _ANSI_RE.sub("", out.getvalue()), "".join(on_stderr), capsys.readouterr().err
+
+
+def test_a_warning_from_a_save_is_drawn_in_the_frame_never_over_it(capsys):
+    # Printed over the frame it moved the cursor, and each repaint left the top
+    # of the previous frame behind: a new box border per keypress.
+    drawn, during, after = run_saying(capsys, RIGHT, DOWN, UP)
+    assert during == ""
+    assert "⚠ ai-accounts is installed from ~/Documents, so the timer will fail" in drawn
+    assert after == ""  # already shown
+
+
+def test_a_warning_with_no_frame_left_to_show_it_is_printed_on_exit(capsys):
+    drawn, during, after = run_saying(capsys, RIGHT, char("q"))
+    assert during == ""
+    said = "so the timer will fail"  # in the frame if the worker was that quick
+    assert (said in drawn) != (said in after)
 
 
 # ── the numbered list for pipes ──────────────────────────────────────────────
@@ -223,13 +263,22 @@ def test_the_numbered_list_shows_page_rows_under_their_parent(monkeypatch, capsy
 def test_every_ai_cli_has_a_switch_and_all_are_on_by_default():
     page = cm.page_rows(cs.FIELDS, "cli_update")
     assert [f.key for f in page] == [
-        "cli_update", "cli_update_interval", *(f"cli_update_{p.key}" for p in PROVIDERS)
+        "cli_update", *(f"cli_update_{p.key}" for p in PROVIDERS)
     ]
     assert aw.DEFAULTS["cli_update"] is True
     assert all(aw.DEFAULTS[f"cli_update_{p.key}"] is True for p in PROVIDERS)
-    interval = cs.field("cli_update_interval")
-    assert (interval.default, interval.choices) == ("1d", ("1h", "3h", "6h", "12h", "1d"))
-    assert interval.display_value("6h", "zh-TW") == "6 小時"
+
+
+def test_both_update_intervals_sit_under_their_switch_and_offer_the_same_values():
+    main = [f.key for f in cm.page_rows(cs.FIELDS)]
+    start = main.index("auto_update")
+    assert main[start:start + 4] == ["auto_update", "auto_update_interval", "cli_update", "cli_update_interval"]
+    own, clis = cs.field("auto_update_interval"), cs.field("cli_update_interval")
+    assert clis.choices == own.choices == tuple(cs.UPDATE_INTERVALS)
+    assert clis.default == "1d"
+    assert clis.display_value("5m", "zh-TW") == own.display_value("5m", "zh-TW") == "5 分鐘"
+    assert clis.display_label("zh-TW") == "↳ CLI 更新間隔"
+    assert clis.display_label("en") == "↳ CLI update interval"
 
 
 def test_the_page_is_named_after_what_it_updates_and_reads_in_chinese():

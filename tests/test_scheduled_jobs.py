@@ -9,14 +9,16 @@ from __future__ import annotations
 import os
 import plistlib
 import subprocess
+import sys
 
 import pytest
 
 from ai_accounts import _utils as u
+from ai_accounts import auto_update, cli_update, config_menu, migrations
 from ai_accounts import autoswitch as aw
 from ai_accounts import autoswitch_timer as at
-from ai_accounts import migrations
 
+REAL_SYNC = {module: module.sync for module in (auto_update, cli_update)}  # conftest stubs them out
 JOB = at.Job("com.example.second", "ai_accounts.second", "# example-second", "example second")
 
 
@@ -106,6 +108,76 @@ def test_windows_job_uses_its_own_task_name(monkeypatch, scheduler):
 def test_the_telegram_footer_names_the_job_that_sent_it(monkeypatch, scheduler, platform, footer):
     on(monkeypatch, platform)
     assert at._scheduler_footer(JOB).strip() == footer
+
+
+# ── a changed setting reaches the scheduler of every platform at once ────────
+
+
+def registered_minutes(platform: str, scheduler, home, job: at.Job) -> int:
+    """The interval the OS now runs *job* at, read from what was really handed to it."""
+    if platform == "MACOS":
+        plist = home / "Library" / "LaunchAgents" / f"{job.label}.plist"
+        verbs = [c[1] for c in scheduler.calls if str(plist) in c]
+        assert verbs in (["load"], ["load", "unload", "load"])  # launchd keeps the old interval otherwise
+        return plistlib.loads(plist.read_bytes())["StartInterval"] // 60
+    if platform == "SYSTEMD":
+        assert [c[-2:] for c in scheduler.calls][-1] == ["restart", f"{job.label}.timer"]
+        assert ["systemctl", "--user", "daemon-reload"] in scheduler.calls
+        unit = (home / ".config" / "systemd" / "user" / f"{job.label}.timer").read_text(encoding="utf-8")
+        return int(unit.split("OnUnitActiveSec=")[1].split()[0]) // 60
+    if platform == "CRON":
+        line, reboot = [line for line in scheduler.crontab.splitlines() if job.cron_tag in line]
+        assert reboot.startswith("@reboot ")
+        return int(line.split()[0].removeprefix("*/"))
+    create = [c for c in scheduler.calls if "/Create" in c and job.label in c][-1]
+    return int(create[create.index("/MO") + 1])
+
+
+@pytest.mark.parametrize("platform", ["MACOS", "SYSTEMD", "CRON", "WINDOWS"])
+@pytest.mark.parametrize(
+    ("job", "switch", "interval", "before", "after"),
+    [
+        (at.AUTOSWITCH, None, "timer_interval_min", 5, 3),
+        (auto_update.JOB, "auto_update", "auto_update_interval", "15m", "5m"),
+        (cli_update.JOB, "cli_update", "cli_update_interval", "15m", "1m"),
+    ],
+    ids=["timer", "ai-accounts", "ai-clis"],
+)
+def test_a_new_interval_is_registered_as_soon_as_it_is_saved(
+    monkeypatch, scheduler, tmp_path, platform, job, switch, interval, before, after
+):
+    on(monkeypatch, {"SYSTEMD": "LINUX", "CRON": "LINUX"}.get(platform, platform), systemctl=platform != "CRON")
+    for module, sync in REAL_SYNC.items():
+        monkeypatch.setattr(module, "sync", sync)
+
+    def minutes(value):
+        return int(str(value).rstrip("m"))
+
+    if switch is None:
+        at.install(job=job)
+    else:
+        config_menu._save_config({switch: True, interval: before})
+    assert registered_minutes(platform, scheduler, tmp_path, job) == minutes(before)
+    config_menu._save_config({interval: after})
+    assert registered_minutes(platform, scheduler, tmp_path, job) == minutes(after)
+    if switch is not None:
+        config_menu._save_config({switch: False})
+        if platform == "WINDOWS":
+            assert scheduler.calls[-1] == ["schtasks", "/Delete", "/TN", job.label, "/F"]
+        else:
+            assert at.status(job) == "not installed"
+
+
+def test_scheduler_output_is_only_ever_written_through_stderr(capfd, monkeypatch):
+    """A child writing to the terminal itself would tear the config menu's frame."""
+    said: list[str] = []
+    monkeypatch.setattr(u, "log_yellow", said.append)
+    script = "import sys; print('SUCCESS'); print('Load failed: 5', file=sys.stderr); sys.exit(3)"
+    at._run_scheduler([sys.executable, "-c", script])
+    with pytest.raises(subprocess.CalledProcessError):
+        at._run_scheduler([sys.executable, "-c", script], check=True)
+    assert said == ["Load failed: 5"] * 2
+    assert capfd.readouterr() == ("", "")
 
 
 # ── a tick never overlaps an update ──────────────────────────────────────────

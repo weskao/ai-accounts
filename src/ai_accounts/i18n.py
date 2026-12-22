@@ -450,11 +450,11 @@ MESSAGES: dict[str, dict[str, str]] = {
     },
     "config.cli_update.label": {"zh-TW": "AI CLI 自動更新"},
     "config.cli_update.help": {
-        "zh-TW": "由排程工作自動更新已安裝的 AI CLI（codex、claude…），使用中也照樣更新，結果依「通知方式」通知你。可設定更新間隔，並個別開關每個 CLI。"
+        "zh-TW": "由排程工作自動更新已安裝的 AI CLI（codex、claude…），使用中也照樣更新，結果依「通知方式」通知你。按 Enter 可個別開關每個 CLI。"
     },
-    "config.cli_update_interval.label": {"zh-TW": "CLI 更新間隔"},
+    "config.cli_update_interval.label": {"zh-TW": "↳ CLI 更新間隔"},
     "config.cli_update_interval.help": {
-        "zh-TW": "多久更新一次 AI CLI。排程建立後，經過一個間隔才會第一次更新。"
+        "zh-TW": "多久更新一次 AI CLI，只在上方的 AI CLI 自動更新開啟時有作用。排程建立後，經過一個間隔才會第一次更新。"
     },
     "config.cli_update_each.help": {"zh-TW": "自動更新時包含 {name}；未安裝的 CLI 會略過。"},
     "update.available": {

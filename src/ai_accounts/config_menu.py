@@ -139,8 +139,10 @@ the visible ones with :func:`page_rows`; a cursor is an index into those.
 
 from __future__ import annotations
 
+import contextlib
 import getpass
 import importlib
+import io
 import json
 import subprocess
 import sys
@@ -152,7 +154,7 @@ from pathlib import Path
 
 from . import _keyreader as kr
 from . import _present, autoswitch, config_schema, i18n
-from ._present import elide, visible_len, wrap
+from ._present import elide, strip_ansi, visible_len, wrap
 from ._utils import (
     BOLD,
     CYAN,
@@ -260,12 +262,17 @@ class _Saver:
     leave the older value on disk. A failure is remembered (not retried) for
     the menu to show, and :meth:`close` flushes before the menu returns, so a
     change is on disk by the time the process moves on.
+
+    What a save says on stderr is collected as a warning for the menu to show:
+    printed over the frame, it would move the cursor and every later repaint
+    would leave the top of the previous frame behind.
     """
 
     def __init__(self, save: Callable[[dict], None] = _save_config) -> None:
         self._save = save
         self._pending: dict = {}
         self._error: str | None = None
+        self._warning: str | None = None
         self._lock = threading.Lock()
         self._worker: threading.Thread | None = None
 
@@ -290,20 +297,32 @@ class _Saver:
                     self._worker = None
                     return
                 batch, self._pending = self._pending, {}
+            said = io.StringIO()
             try:
-                self._save(batch)
+                with contextlib.redirect_stderr(said):
+                    self._save(batch)
             except (ValueError, OSError) as exc:
                 # A pre-existing invalid value elsewhere in the stored config
                 # (e.g. a hand-edited "notify") poisons every rewrite, and a
                 # read-only HOME raises OSError. Neither may kill the menu.
                 with self._lock:
                     self._error = str(exc)
+            # One line without its own marker: the frame wraps it and adds one.
+            if warning := " ".join(strip_ansi(said.getvalue()).replace("⚠️", "").split()):
+                with self._lock:
+                    self._warning = warning
 
     def take_error(self) -> str | None:
         """The last failure, cleared — so one bad write is reported once."""
         with self._lock:
             error, self._error = self._error, None
         return error
+
+    def take_warning(self) -> str | None:
+        """What the last saves said on stderr, cleared like :meth:`take_error`."""
+        with self._lock:
+            warning, self._warning = self._warning, None
+        return warning
 
     def close(self, timeout: float = 5.0) -> str | None:
         """Wait for queued writes, then hand back any failure they hit."""
@@ -518,6 +537,7 @@ def render(
     editing: bool = False,
     edit_buffer: str = "",
     error: str | None = None,
+    warning: str | None = None,
     confirm_reset: bool = False,
     confirm_reset_field: str | None = None,
     confirm_schedule: bool = False,
@@ -533,7 +553,8 @@ def render(
     those (see :func:`page_rows`). When ``editing`` is true,
     that row shows ``edit_buffer`` (the in-progress typed value) instead of
     its stored value. ``error``, if given, is shown as its own line — for
-    displaying a ``config_schema.parse_value`` ``ValueError`` message.
+    displaying a ``config_schema.parse_value`` ``ValueError`` message;
+    ``warning`` is the same for a save that worked but had something to say.
     ``confirm_reset`` adds the yellow "reset everything?" prompt line, so the
     ``D`` key visibly waits for a ``y`` instead of acting on the spot.
     ``confirm_reset_field``, a field key or ``None``, adds the equivalent
@@ -681,6 +702,8 @@ def render(
     if confirm_schedule:
         prompt = i18n.t("menu.schedule_confirm", lang=lang, default=_SCHEDULE_CONFIRM_EN)
         notes.append((f"⚠ {prompt}", YELLOW))
+    if warning is not None:
+        notes.append((f"⚠ {warning}", YELLOW))
     if error is not None:
         notes.append((f"⚠ {error}", RED))
     notes.append(("", ""))
@@ -781,6 +804,8 @@ class MenuState:
     editing: bool = False
     edit_buffer: str = ""
     error: str | None = None
+    #: What the last save warned about; stays up until the next save.
+    warning: str | None = None
     #: A change just landed in ``values`` and is waiting to be written. Set by
     #: every committing transition (autosave), cleared by :func:`_save`.
     pending_save: bool = False
@@ -1091,6 +1116,7 @@ def run_menu(
                         editing=state.editing,
                         edit_buffer=state.edit_buffer,
                         error=state.error,
+                        warning=state.warning,
                         confirm_reset=state.confirm_reset,
                         confirm_reset_field=state.confirm_reset_field,
                         confirm_schedule=state.confirm_schedule,
@@ -1114,6 +1140,9 @@ def run_menu(
                 failure = saver.take_error()
                 if failure is not None:
                     state = replace(state, error=failure)
+                warning = saver.take_warning()
+                if warning is not None:
+                    state = replace(state, warning=warning)
         except KeyboardInterrupt:
             # cbreak leaves ISIG on, so a real Ctrl-C arrives as a signal
             # rather than as a decodable byte — same exit as pressing `q`.
@@ -1121,6 +1150,8 @@ def run_menu(
         finally:
             out.write("\n")  # step off the frame's last line (see _present.repaint)
     failure = saver.close()
+    if warning := saver.take_warning():
+        log_yellow(f"⚠️  {warning}")
     if failure is not None:
         # The last write did not land and there is no frame left to show it on.
         log_red(f"❌ {failure}")
@@ -1134,7 +1165,7 @@ def _save(state: MenuState, saver: _Saver) -> MenuState:
     # terminal's write, secrets included.
     updates = {key: state.values[key] for key in state.touched if key in state.values}
     saver.submit(updates)
-    return replace(state, pending_save=False, touched=frozenset())
+    return replace(state, pending_save=False, touched=frozenset(), warning=None)
 
 
 # ── non-TTY numbered fallback ───────────────────────────────────────────────

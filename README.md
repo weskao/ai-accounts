@@ -162,13 +162,13 @@ the install finishes in the background, so its result is reported by the next ru
 
 ai-accounts can also keep the AI CLIs themselves current: `codex`, `claude`, `agy`,
 `grok`, `vibe`, `copilot`, `devin` and `opencode`. **On by default for all of them**,
-once a day. In `ai-accounts config`, open "Update AI CLIs automatically" (General)
-for the interval and one switch per CLI, or use:
+once a day. In `ai-accounts config` (General), set "CLI update interval", and open
+"Update AI CLIs automatically" for one switch per CLI, or use:
 
 ```sh
 ai-accounts config set cli_update false          # none of them; removes the scheduled job
 ai-accounts config set cli_update_codex false    # all but this one
-ai-accounts config set cli_update_interval 12h   # 1h 3h 6h 12h 1d (default 1d)
+ai-accounts config set cli_update_interval 12h   # 1m 5m 15m 30m 1h 3h 6h 12h 1d (default 1d)
 ai-accounts config set cli_update true           # on, and schedule it on this computer now
 ```
 
