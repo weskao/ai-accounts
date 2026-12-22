@@ -530,7 +530,7 @@ FIELDS: tuple[Field, ...] = (
     Field(
         key="cli_update_interval",
         type=str,
-        default="1d",
+        default="1h",
         choices=tuple(UPDATE_INTERVALS),
         choice_labels=_interval_labels,
         label="↳ CLI update interval",

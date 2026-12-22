@@ -275,7 +275,7 @@ def test_both_update_intervals_sit_under_their_switch_and_offer_the_same_values(
     assert main[start:start + 4] == ["auto_update", "auto_update_interval", "cli_update", "cli_update_interval"]
     own, clis = cs.field("auto_update_interval"), cs.field("cli_update_interval")
     assert clis.choices == own.choices == tuple(cs.UPDATE_INTERVALS)
-    assert clis.default == "1d"
+    assert clis.default == own.default == "1h"
     assert clis.display_value("5m", "zh-TW") == own.display_value("5m", "zh-TW") == "5 分鐘"
     assert clis.display_label("zh-TW") == "↳ CLI 更新間隔"
     assert clis.display_label("en") == "↳ CLI update interval"

@@ -457,7 +457,7 @@ class DoctorOutputTest(unittest.TestCase):
                 return doctor._check_cli_update()
 
         fix = "ai-accounts config set cli_update true"
-        self.assertEqual(check("installed"), doctor._Check(True, "on, every 1d"))
+        self.assertEqual(check("installed"), doctor._Check(True, "on, every 1h"))
         fresh = check("not installed")  # on by default, on a machine that never set anything up
         self.assertTrue(fresh.ok)
         self.assertIn(fix, fresh.detail)
