@@ -581,6 +581,22 @@ def job_main(
         return 1
 
 
+def update_line(
+    outcome: str, name: str, old: str, *, manager: str = "", new: str = "", command: str = ""
+) -> str:
+    """What happened to one program, ``updated`` or ``failed``; *manager* is the brew/uv/pipx behind it."""
+    via = i18n.t("notify.update.via", manager=manager) if manager else ""
+    return i18n.t(f"notify.update.{outcome}.line", name=name, old=old or "?", new=new, via=via, command=command)
+
+
+def announce_update(outcome: str, *blocks: str, log: Path | None = None) -> None:
+    """The one layout of every update message: a title, then *blocks* with a blank line between them."""
+    parts = [block for block in blocks if block]
+    if log:
+        parts.append(i18n.t("notify.update.log", log=str(log).replace(str(Path.home()), "~", 1)))
+    aw.notify(i18n.t(f"notify.update.{outcome}.title"), "\n\n".join(parts))
+
+
 def _scheduler_footer(job: Job = AUTOSWITCH) -> str:
     if u.IS_MACOS:
         return host_identity.launchd_footer(job.label)

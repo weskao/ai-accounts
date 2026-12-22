@@ -139,17 +139,18 @@ def _settle(state: dict, now: float, code: int | None = None) -> bool:
         if repeated:
             return True
         outcome = "failed"
-    lang = i18n.current_language()
-    fields = {
-        "old": old, "new": new, "log": log_path(),
-        "url": f"https://github.com/{update_check.REPO}/releases/tag/{pending['version']}",
-    }
-    aw.notify(
-        i18n.t(f"notify.auto_update.{outcome}.title", lang, **fields),
-        i18n.t(f"notify.auto_update.{outcome}.body", lang, **fields),
-    )
-    if outcome != "failed":
-        _apply_new_job()
+    manager = update_kit.install_kind(update_check.DIST)[0]
+    if outcome == "failed":
+        line = at.update_line("failed", update_check.DIST, old, manager=manager, command="ai-accounts update")
+        at.announce_update(outcome, f"{line}\n{i18n.t('notify.update.retry', new=new)}", log=log_path())
+        return True
+    line = at.update_line("updated", update_check.DIST, old, manager=manager, new=new)
+    if outcome == "partial":
+        at.announce_update(outcome, f"{line}\n{i18n.t('notify.update.migrate')}", log=log_path())
+    else:
+        url = f"https://github.com/{update_check.REPO}/releases/tag/{pending['version']}"
+        at.announce_update(outcome, line, i18n.t("notify.update.changes", url=url))
+    _apply_new_job()
     return True
 
 

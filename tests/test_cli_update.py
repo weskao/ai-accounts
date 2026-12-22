@@ -11,6 +11,7 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -18,7 +19,7 @@ from ai_accounts import _utils as u
 from ai_accounts import autoswitch as aw
 from ai_accounts import autoswitch_timer as at
 from ai_accounts import cli_update as cu
-from ai_accounts import config_menu, migrations
+from ai_accounts import config_menu, i18n, migrations
 from ai_accounts.providers import PROVIDERS
 
 MIN, HOUR, DAY = 60, 3600, 86400
@@ -72,6 +73,10 @@ def world(tmp_path, monkeypatch):
     return World
 
 
+def short(path):
+    return str(path).replace(str(Path.home()), "~", 1)
+
+
 def log_text():
     return cu.log_path().read_text(encoding="utf-8")
 
@@ -122,10 +127,7 @@ def test_every_installed_cli_is_updated_and_announced_in_one_message(world):
     world.cli("opencode", version="3.0.0", new="3.1.0")
     cu.run_once(T0)
     assert world.calls() == ["codex update", "claude update", "opencode upgrade"]
-    [(title, body)] = world.messages
-    assert "updated" in title
-    assert "codex: 1.0.0 → 1.1.0" in body and "opencode: 3.0.0 → 3.1.0" in body
-    assert "claude" not in body
+    assert world.messages == [("⬆️ Updated", "✅ Codex 1.0.0 → 1.1.0\n✅ OpenCode 3.0.0 → 3.1.0")]
     assert "claude: 2.0.0 is up to date" in log_text()
 
 
@@ -135,6 +137,31 @@ def test_nothing_new_is_logged_but_never_announced(world):
     cu.run_once(T0)
     assert world.messages == []
     assert "codex: 1.0.0 is up to date" in log_text()
+
+
+@posix_only
+@pytest.mark.parametrize(
+    ("lang", "expected"),
+    [
+        ("zh-TW", ("⬆️ 已更新", "✅ Claude Code 2.1.352 → 2.1.360（brew）")),
+        ("en", ("⬆️ Updated", "✅ Claude Code 2.1.352 → 2.1.360 (brew)")),
+    ],
+)
+def test_the_message_names_the_product_and_what_updated_it(world, tmp_path, monkeypatch, lang, expected):
+    aw.save_config({"language": lang})
+    i18n.refresh()
+    world.cli("claude", version="2.1.352", at=tmp_path / "Caskroom/claude-code/2.1.352")
+    brew = world.bin / "brew"
+    brew.write_text(
+        f'#!/bin/sh\nprintf 2.1.360 > "{tmp_path}/Caskroom/claude-code/2.1.352/version"\n', encoding="utf-8"
+    )
+    brew.chmod(0o755)
+    cu.run_once(T0)
+    assert world.messages == [expected]
+
+
+def test_every_provider_has_a_product_name():
+    assert all(p.name for p in PROVIDERS)
 
 
 @posix_only
@@ -160,23 +187,27 @@ def test_a_failure_is_announced_once_until_it_works_again(world):
     world.cli("claude")
     cu.run_once(T0)
     [(title, body)] = world.messages
-    assert "not all" in title
-    assert "codex: still 1.0.0" in body and "codex update" in body and str(cu.log_path()) in body
+    assert title == "⚠️ Updated, some failed"
+    assert body == (
+        "✅ Claude Code 1.0.0 → 1.1.0\n\n"
+        "❌ Codex still 1.0.0\n💡 Update by hand: codex update\n\n"
+        f"📄 Log: {short(cu.log_path())}"
+    )
     cu.run_once(T0 + DAY)
     assert len(world.messages) == 1  # still failing: no second message
     world.cli("codex", new="1.2.0")
     cu.run_once(T0 + 2 * DAY)
-    assert "codex: 1.0.0 → 1.2.0" in world.messages[-1][1]
+    assert "✅ Codex 1.0.0 → 1.2.0" in world.messages[-1][1]
     world.cli("codex", version="1.2.0", new="1.2.0", code=1)
     cu.run_once(T0 + 3 * DAY)
-    assert "codex: still 1.2.0" in world.messages[-1][1]
+    assert world.messages[-1][0] == "❌ Update failed" and "❌ Codex still 1.2.0" in world.messages[-1][1]
 
 
 @posix_only
 def test_a_new_version_counts_as_updated_even_if_the_updater_complained(world):
     world.cli("codex", code=1)
     cu.run_once(T0)
-    assert "codex: 1.0.0 → 1.1.0" in world.messages[0][1]
+    assert "✅ Codex 1.0.0 → 1.1.0" in world.messages[0][1]
 
 
 @posix_only
@@ -193,7 +224,7 @@ def test_one_cli_that_cannot_be_started_does_not_stop_the_others(world):
     world.cli("claude")
     cu.run_once(T0)
     assert world.calls() == ["claude update"]
-    assert "claude: 1.0.0 → 1.1.0" in world.messages[0][1]
+    assert "✅ Claude Code 1.0.0 → 1.1.0" in world.messages[0][1]
 
 
 @posix_only

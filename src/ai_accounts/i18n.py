@@ -284,54 +284,26 @@ MESSAGES: dict[str, dict[str, str]] = {
         "en": "Next reset: {next}",
         "zh-TW": "下次重置：{next}",
     },
-    # Auto-update results (auto_update._settle). `.partial`: the package went
-    # in but its data migration / hook and timer repair did not finish.
-    "notify.auto_update.updated.title": {
-        "en": "⬆️ ai-accounts updated automatically: {old} → {new}",
-        "zh-TW": "⬆️ ai-accounts 已自動更新：{old} → {new}",
+    # Update results (autoswitch_timer.announce_update): one layout for ai-accounts and
+    # the AI CLIs. `.partial`: ai-accounts went in, but its data migration / hook and
+    # timer repair did not finish.
+    "notify.update.updated.title": {"en": "⬆️ Updated", "zh-TW": "⬆️ 已更新"},
+    "notify.update.mixed.title": {"en": "⚠️ Updated, some failed", "zh-TW": "⚠️ 已更新，部分失敗"},
+    "notify.update.partial.title": {"en": "⚠️ Updated, setup not finished", "zh-TW": "⚠️ 已更新，設定未完成"},
+    "notify.update.failed.title": {"en": "❌ Update failed", "zh-TW": "❌ 更新失敗"},
+    "notify.update.updated.line": {
+        "en": "✅ {name} {old} → {new}{via}",
+        "zh-TW": "✅ {name} {old} → {new}{via}",
     },
-    "notify.auto_update.updated.body": {
-        "en": "📝 What changed: {url}",
-        "zh-TW": "📝 更新內容：{url}",
+    "notify.update.failed.line": {
+        "en": "❌ {name} still {old}{via}\n💡 Update by hand: {command}",
+        "zh-TW": "❌ {name} 仍為 {old}{via}\n💡 手動更新：{command}",
     },
-    "notify.auto_update.partial.title": {
-        "en": "⚠️ ai-accounts updated: {old} → {new}, but setup did not finish",
-        "zh-TW": "⚠️ ai-accounts 已更新：{old} → {new}，但後續設定未完成",
-    },
-    "notify.auto_update.partial.body": {
-        "en": "💡 Finish it with: ai-accounts migrate\n📄 Log: {log}",
-        "zh-TW": "💡 請執行：ai-accounts migrate\n📄 記錄檔：{log}",
-    },
-    "notify.auto_update.failed.title": {
-        "en": "❌ ai-accounts could not update itself to {new}",
-        "zh-TW": "❌ ai-accounts 自動更新至 {new} 失敗",
-    },
-    "notify.auto_update.failed.body": {
-        "en": "Still on {old}; it keeps trying, at most once an hour.\n💡 By hand: ai-accounts update\n📄 Log: {log}",
-        "zh-TW": "目前仍為 {old}，會繼續重試（最多每小時一次）。\n💡 手動更新：ai-accounts update\n📄 記錄檔：{log}",
-    },
-    # AI CLI updates (cli_update._announce): one message per run, a line per CLI.
-    "notify.cli_update.updated.title": {
-        "en": "⬆️ AI CLIs updated automatically",
-        "zh-TW": "⬆️ AI CLI 已自動更新",
-    },
-    "notify.cli_update.failed.title": {
-        "en": "❌ AI CLIs could not be updated automatically",
-        "zh-TW": "❌ AI CLI 自動更新失敗",
-    },
-    "notify.cli_update.mixed.title": {
-        "en": "⚠️ AI CLIs updated automatically, but not all of them",
-        "zh-TW": "⚠️ AI CLI 已自動更新，但有部分失敗",
-    },
-    "notify.cli_update.updated.line": {
-        "en": "✅ {name}: {old} → {new}",
-        "zh-TW": "✅ {name}：{old} → {new}",
-    },
-    "notify.cli_update.failed.line": {
-        "en": "❌ {name}: still {old}. By hand: {command}",
-        "zh-TW": "❌ {name}：仍為 {old}。手動更新：{command}",
-    },
-    "notify.cli_update.log": {"en": "📄 Log: {log}", "zh-TW": "📄 記錄檔：{log}"},
+    "notify.update.via": {"en": " ({manager})", "zh-TW": "（{manager}）"},
+    "notify.update.migrate": {"en": "💡 Please run: ai-accounts migrate", "zh-TW": "💡 請執行：ai-accounts migrate"},
+    "notify.update.retry": {"en": "🔁 Will retry {new} automatically", "zh-TW": "🔁 將自動重試 {new}"},
+    "notify.update.changes": {"en": "📝 What changed: {url}", "zh-TW": "📝 更新內容：{url}"},
+    "notify.update.log": {"en": "📄 Log: {log}", "zh-TW": "📄 記錄檔：{log}"},
     "cli_update.note.missing": {"en": "not installed", "zh-TW": "未安裝"},
     "cli_update.note.manual": {"en": "update it by hand", "zh-TW": "需手動更新"},
     "cli_update.note.failed": {"en": "last update failed", "zh-TW": "上次更新失敗"},

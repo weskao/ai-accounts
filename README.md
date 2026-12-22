@@ -187,7 +187,14 @@ ai-accounts config set cli_update true           # on, and schedule it on this c
 - **Missed runs do not pile up**, and nothing is counted without network, as above.
 - **Notifications** use the `notify` setting: one message per run, listing the CLIs
   that changed version and those that failed. A CLI that keeps failing is reported
-  once, until it works again. Nothing new is only logged.
+  once, until it works again. Nothing new is only logged. The layout is the same as
+  for ai-accounts itself:
+
+  ```text
+  ⬆️ Updated
+  ✅ Claude Code 2.1.352 → 2.1.360 (brew)
+  ✅ Codex 0.9.0 → 0.10.0
+  ```
 - **Log:** `~/.ai-accounts/cli-update.log`, with the same size limit.
 
 ### Upgrades and data migration

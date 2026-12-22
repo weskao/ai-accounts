@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 import update_kit
@@ -141,9 +142,11 @@ def test_a_newer_release_is_installed_once_and_announced(world):
     au.run_once(T0)
     au.run_once(T0 + 30 * MIN)
     assert world.updates == 1
-    [(title, body)] = world.sent
-    assert "9.0.0 → 9.1.0" in title
-    assert "https://github.com/weskao/ai-accounts/releases/tag/v9.1.0" in body
+    assert world.sent == [(
+        "⬆️ Updated",
+        "✅ ai-accounts 9.0.0 → 9.1.0 (uv)\n\n"
+        "📝 What changed: https://github.com/weskao/ai-accounts/releases/tag/v9.1.0",
+    )]
     assert "9.0.0 → 9.1.0" in log_text()
 
 
@@ -229,9 +232,12 @@ def test_a_failing_release_is_announced_once_and_retried_at_most_hourly(world):
     for minute in range(0, 121):
         au.run_once(T0 + minute * MIN)
     assert world.updates == 3  # at 0, 60 and 120 minutes
-    [(title, body)] = world.sent
-    assert "9.1.0" in title
-    assert "9.0.0" in body and "auto-update.log" in body
+    log = str(au.log_path()).replace(str(Path.home()), "~", 1)
+    assert world.sent == [(
+        "❌ Update failed",
+        "❌ ai-accounts still 9.0.0 (uv)\n💡 Update by hand: ai-accounts update\n"
+        f"🔁 Will retry 9.1.0 automatically\n\n📄 Log: {log}",
+    )]
 
 
 def test_a_retry_that_works_is_announced(world):
@@ -239,7 +245,7 @@ def test_a_retry_that_works_is_announced(world):
     au.run_once(T0)
     world.install_works, world.exit_code = True, 0
     au.run_once(T0 + 2 * HOUR)
-    assert [("9.0.0 → 9.1.0" in title) for title, _ in world.sent] == [False, True]
+    assert ["9.0.0 → 9.1.0" in body for _, body in world.sent] == [False, True]
 
 
 def test_a_new_release_is_tried_right_after_another_one_failed(world):
@@ -253,8 +259,11 @@ def test_a_new_release_is_tried_right_after_another_one_failed(world):
 def test_an_installed_release_whose_setup_failed_says_how_to_finish(world):
     world.exit_code = 1  # the package went in; `migrate` did not
     au.run_once(T0)
-    [(title, body)] = world.sent
-    assert "9.1.0" in title and "ai-accounts migrate" in body
+    log = str(au.log_path()).replace(str(Path.home()), "~", 1)
+    assert world.sent == [(
+        "⚠️ Updated, setup not finished",
+        f"✅ ai-accounts 9.0.0 → 9.1.0 (uv)\n💡 Please run: ai-accounts migrate\n\n📄 Log: {log}",
+    )]
 
 
 def test_an_update_waits_for_a_timer_tick_and_does_not_count_as_checked(world, monkeypatch):
@@ -290,7 +299,7 @@ def test_windows_reports_the_result_on_the_tick_after_the_background_install(wor
     assert (world.sent, world.updates) == ([], 1)
     world.installed = "9.1.0"
     au.run_once(T0 + 2 * MIN)
-    assert ["9.0.0 → 9.1.0" in title for title, _ in world.sent] == [True]
+    assert ["9.0.0 → 9.1.0" in body for _, body in world.sent] == [True]
 
 
 def test_an_interrupted_install_is_reported_as_failed_after_the_limit(world):
@@ -308,7 +317,11 @@ def test_notifications_follow_the_configured_language(world):
     aw.save_config({"language": "zh-TW"})
     i18n.refresh()
     au.run_once(T0)
-    assert "已自動更新" in world.sent[0][0]
+    assert world.sent == [(
+        "⬆️ 已更新",
+        "✅ ai-accounts 9.0.0 → 9.1.0（uv）\n\n"
+        "📝 更新內容：https://github.com/weskao/ai-accounts/releases/tag/v9.1.0",
+    )]
 
 
 def test_the_log_is_size_capped(world):

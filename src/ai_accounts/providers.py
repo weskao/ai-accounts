@@ -50,16 +50,17 @@ class Provider:
     # Arguments that make this CLI update itself without asking anything. None =
     # it would ask, so only the package manager it came from can (cli_update).
     update: tuple[str, ...] | None = ("update",)
+    name: str = ""  # product name for messages: "Claude Code"
 
 
 PROVIDERS: list[Provider] = [
     Provider(
         "codex", "codex-accounts", "ai_accounts.codex_accounts", "codex", CYAN, CYAN,
-        "auto-restart", reset_windows=("hourly", "weekly"),
+        "auto-restart", reset_windows=("hourly", "weekly"), name="Codex",
     ),
     Provider(
         "claude", "claude-accounts", "ai_accounts.claude_accounts", "claude", ORANGE, MAGENTA,
-        "auto-restart", reset_windows=("hourly", "weekly"),
+        "auto-restart", reset_windows=("hourly", "weekly"), name="Claude Code",
     ),
     # Collected from agy's local usage cache, not `list --json` — see
     # quota_reset._collect_agy_cached for why it cannot be polled live.
@@ -67,30 +68,33 @@ PROVIDERS: list[Provider] = [
         "agy", "agy-accounts", "ai_accounts.gemini_accounts", "agy", BLUE, BLUE,
         "auto-restart",
         reset_windows=("gemini_session", "gemini_weekly", "other_session", "other_weekly"),
-        reset_windows_cached=True,
+        reset_windows_cached=True, name="Antigravity",
     ),
     Provider(
         "grok", "grok-accounts", "ai_accounts.grok_accounts", "grok", YELLOW, YELLOW,
-        "auto-restart", reset_windows=("weekly", "build"),
+        "auto-restart", reset_windows=("weekly", "build"), name="Grok Build",
     ),
-    Provider("vibe", "vibe-accounts", "ai_accounts.vibe_accounts", "vibe", GREEN, GREEN, None, update=None),
+    Provider(
+        "vibe", "vibe-accounts", "ai_accounts.vibe_accounts", "vibe", GREEN, GREEN,
+        None, update=None, name="Mistral Vibe",
+    ),
     # Quota-backed (autoswitch runs from the timer) but no restart-ladder entry:
     # Copilot CLI reads the keyring on launch and has no resume command.
     Provider(
         "copilot", "copilot-accounts", "ai_accounts.copilot_accounts", "copilot", RED, RED,
-        None, reset_windows=("monthly",),
+        None, reset_windows=("monthly",), name="GitHub Copilot",
     ),
     # Every color in _utils is already taken, so devin/opencode reuse MAGENTA/CYAN.
     Provider(
         "devin", "devin-accounts", "ai_accounts.devin_accounts", "devin", MAGENTA, MAGENTA,
-        "auto-restart", reset_windows=("daily", "weekly"),
+        "auto-restart", reset_windows=("daily", "weekly"), name="Devin",
     ),
     # reset_windows deliberately empty: opencode's OpenAI/Claude/Copilot quotas are the
     # same accounts codex/claude/copilot-accounts already watch, so a reset notification
     # here would duplicate theirs.
     Provider(
         "opencode", "opencode-accounts", "ai_accounts.opencode_accounts", "opencode", CYAN, CYAN,
-        "auto-restart", reset_windows=(), update=("upgrade",),
+        "auto-restart", reset_windows=(), update=("upgrade",), name="OpenCode",
     ),
 ]
 

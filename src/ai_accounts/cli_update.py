@@ -157,19 +157,8 @@ def _update_one(provider: Provider, binary: str, command: Sequence[str]) -> tupl
     return before, after, False
 
 
-def _announce(updated: list[str], failed: list[str], lang: str) -> None:
-    if not updated and not failed:
-        return
-    outcome = "mixed" if updated and failed else "updated" if updated else "failed"
-    lines = [*updated, *failed]
-    if failed:
-        lines.append(i18n.t("notify.cli_update.log", lang, log=log_path()))
-    aw.notify(i18n.t(f"notify.cli_update.{outcome}.title", lang), "\n".join(lines))
-
-
 def _update_all(state: dict, targets: list[tuple[Provider, str]]) -> None:
     """Update every CLI in *targets*, saving each result as it lands, then send one message."""
-    lang = i18n.current_language()
     updated: list[str] = []
     failed: list[str] = []
     seen = state.setdefault("clis", {})
@@ -182,18 +171,16 @@ def _update_all(state: dict, targets: list[tuple[Provider, str]]) -> None:
         repeated = (seen.get(provider.key) or {}).get("failed")
         seen[provider.key] = {"version": after or before, "failed": not worked}
         u.atomic_write_json(state_path(), state)
+        # Only a package manager is worth naming; the rest updated themselves.
+        manager = "" if command[0] == binary else command[0]
         if worked and after != before:
-            updated.append(
-                i18n.t("notify.cli_update.updated.line", lang, name=provider.binary, old=before or "?", new=after)
-            )
+            updated.append(at.update_line("updated", provider.name, before, manager=manager, new=after))
         elif not worked and not repeated:  # said once per failing streak, not every day
-            failed.append(
-                i18n.t(
-                    "notify.cli_update.failed.line", lang, name=provider.binary, old=before or "?",
-                    command=" ".join([Path(command[0]).name, *command[1:]]),
-                )
-            )
-    _announce(updated, failed, lang)
+            by_hand = " ".join([Path(command[0]).name, *command[1:]])
+            failed.append(at.update_line("failed", provider.name, before, manager=manager, command=by_hand))
+    if updated or failed:
+        outcome = "mixed" if updated and failed else "updated" if updated else "failed"
+        at.announce_update(outcome, "\n".join(updated), "\n".join(failed), log=log_path() if failed else None)
 
 
 def run_once(now: float | None = None) -> int:
