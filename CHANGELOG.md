@@ -1,3 +1,38 @@
+## [0.36.0] - 2026-12-22
+
+### 🚀 Features
+
+- **auto-update:** Update itself from an os job
+- **cli-update:** Update agent clis on a schedule
+- **notify:** Give update messages one layout
+- **cli-update:** Check for updates hourly
+- **auto-update:** Turn on by default
+
+### 🐛 Bug Fixes
+
+- **config:** Name what each update setting acts on
+- **config:** Keep the menu frame intact on save
+- **auto-update:** Finish the setup by itself
+- **notify:** Name only a detected package manager
+- **migrate:** Own jobs under either python name
+- **cli-update:** Skip clis that cannot run
+- **cli-update:** See through shell wrapper scripts
+- **auto-update:** Keep automatic updates opt-in
+- **cli-update:** Skip untrusted saved PATH entries
+
+### 🚜 Refactor
+
+- **autoswitch:** Let scheduler take any job
+
+### 📚 Documentation
+
+- **readme:** Show the reset voucher expiry reminder
+- **cli-update:** Note what the PATH check leaves out
+- **readme:** Show the update notifications
+
+### ⚙️ Miscellaneous Tasks
+
+- **claude:** Add project release command
 ## [0.35.2] - 2026-12-21
 
 ### 🐛 Bug Fixes
