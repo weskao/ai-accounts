@@ -669,8 +669,12 @@ a 429, if they are at most 10 minutes old:
 
 The key is the weekly reset time, which tells the accounts apart: the numbers name no
 account. A reading that could belong to another saved account is not shown. Set `seen_at`
-only when a new reply arrives, not on every redraw. A status line should not call the
-usage endpoint itself: that uses up the same limit.
+only when a new reply arrives, not on every redraw. A refused request ("You've hit your
+5-hour limit") counts as a reply: save that window as `100`, because `rate_limits` can still
+show the number from before. The refusal is the last assistant line of the session's
+transcript, with `quotaLimits.status` set to `rejected`; use it only when its `resetsAt` is
+the window's own `resets_at`. A status line should not call the usage endpoint itself: that
+uses up the same limit.
 
 ### Claude credits
 
