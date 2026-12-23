@@ -415,7 +415,7 @@ def fetch_usage(
 def _format_error(error: str) -> str:
     if error.startswith("HTTP "):
         retry = _RETRY_AFTER.search(error)
-        after = f" · {format_elapsed(int(retry.group(1)))}" if retry else ""
+        after = f" · {format_elapsed(int(retry.group(1)))}" if retry and int(retry.group(1)) else ""
         return "ERR " + error.split()[1] + after
     if error == "network error":
         return "ERR network"

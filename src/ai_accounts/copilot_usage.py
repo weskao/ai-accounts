@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Final
 
-from .usage_format import UsageWindow, format_unix_time_compact
+from .usage_format import UsageWindow, updated_text
 
 # Verified live: this undocumented route serves the authenticated user's
 # Copilot quota. Undocumented still means it may 404, move, or change shape
@@ -228,6 +228,4 @@ def _format_error(error: str) -> str:
 
 
 def format_refreshed_at(snapshot: UsageSnapshot) -> str:
-    if snapshot.error:
-        return _format_error(snapshot.error)
-    return format_unix_time_compact(snapshot.refreshed_at)
+    return updated_text(snapshot.refreshed_at, _format_error(snapshot.error) if snapshot.error else None)

@@ -31,7 +31,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from . import autoswitch, copilot_usage, i18n, profile_secrets
+from . import autoswitch, copilot_usage, i18n, profile_secrets, usage_cache
 from . import config_menu as cm
 from ._present import (
     accounts_table,
@@ -724,6 +724,12 @@ def cmd_list(*, fetch_usage: bool = True, only_active: bool = False, json_output
         readings = [(_load_profile_metadata(path) or {}, empty) for path in profiles]
     for path, (_payload, usage) in zip(profiles, readings):
         _remember_plan(path, usage.plan)
+    last = usage_cache.with_last_readings(
+        "copilot", [(path, _account_key(payload), usage) for path, (payload, usage) in zip(profiles, readings)]
+    )
+    # --json stays live-only: quota_reset compares its readings to detect a reset.
+    if not json_output:
+        readings = [(payload, usage) for (payload, _live), usage in zip(readings, last)]
 
     if json_output:
         # Same envelope every other provider prints. `quota_snapshots` is an

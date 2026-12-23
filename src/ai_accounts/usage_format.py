@@ -321,6 +321,14 @@ def format_unix_time_compact(value: int | None) -> str:
     return dt.strftime("%Y-%m-%d")
 
 
+def updated_text(refreshed_at: int | None, error: str | None) -> str:
+    """UPDATED cell: when the shown reading was taken, plus the *error* label when the
+    latest query failed (`16:05 · ERR 429`, or the label alone with no reading to show)."""
+    if error is None:
+        return format_unix_time_compact(refreshed_at)
+    return error if refreshed_at is None else f"{format_unix_time_compact(refreshed_at)} · {error}"
+
+
 def format_reset_remaining(value: int | None, *, include_days: bool) -> str:
     """Time remaining until `value` (unix timestamp) resets, e.g. "5h 3m" or
     "1d 3h 5m". Every unit down to minutes is always shown, even when zero."""
@@ -457,9 +465,7 @@ def _format_error(error: str) -> str:
 
 
 def format_refreshed_at(snapshot: UsageSnapshot) -> str:
-    if snapshot.error:
-        return _format_error(snapshot.error)
-    return format_unix_time_compact(snapshot.refreshed_at)
+    return updated_text(snapshot.refreshed_at, _format_error(snapshot.error) if snapshot.error else None)
 
 
 def _window(data: JsonDict | None) -> UsageWindow | None:

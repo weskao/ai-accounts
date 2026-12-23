@@ -13,6 +13,7 @@ import json
 import os
 import stat
 import tempfile
+import time
 import unittest
 import urllib.error
 from contextlib import redirect_stderr, redirect_stdout
@@ -422,6 +423,21 @@ class CopilotAccountsTests(unittest.TestCase):
         self.assertIn("testuser", listing)
         self.assertNotIn(_TOKEN, listing)
         self.assertNotIn("1234567890abcdef", listing)
+
+    def test_list_keeps_the_last_reading_when_rate_limited(self) -> None:
+        self.assertTrue(ca._write_json(self.account_dir / "personal.json", _profile()))
+        now = int(time.time())
+        good = cu.UsageSnapshot(cu.UsageWindow(73, now + 86400, 43200), None, None, "individual", now, None)
+        limited = cu.UsageSnapshot(None, None, None, None, None, "HTTP 429 from quota endpoint")
+        out = io.StringIO()
+        with mock.patch.object(cu, "fetch_usage", side_effect=[good, limited]):
+            with redirect_stdout(io.StringIO()):
+                ca.cmd_list()
+            with redirect_stdout(out):
+                ca.cmd_list()
+        row = next(line for line in _ANSI_RE.sub("", out.getvalue()).splitlines() if "personal" in line)
+        self.assertIn("73%", row)
+        self.assertIn(" · ERR 429", row)
 
     def test_list_without_fetch_usage_queries_nothing(self) -> None:
         # The shared `fetch_usage=False` fast path (same flag codex/claude/agy

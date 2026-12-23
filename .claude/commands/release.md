@@ -28,8 +28,14 @@ Then re-run `release-prep.sh` and continue.
 
 ## 2. Release
 
-Phase T, Phase A and Phase B unchanged. A failed or half-finished release is fixed first; do not
-start step 3 before the tag and the GitHub Release exist.
+Phase T, Phase A and Phase B unchanged, except the release notes are **English only**:
+
+- Write the intro and any `## Breaking Changes` section in English, and show that English draft at
+  the approval question (replaces the global zh-TW language rule).
+- Skip Step B-7: the published body stays as generated, in English.
+
+A failed or half-finished release is fixed first; do not start step 3 before the tag and the GitHub
+Release exist.
 
 ## 3. Merge main back into develop (Phase D, always)
 

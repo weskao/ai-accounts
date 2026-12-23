@@ -739,6 +739,21 @@ pool; `BUILD USED` is the Grok Build slice of that same week. Both come from
 access token. A failed lookup degrades to the no-quota JSON shape rather than
 failing `list`.
 
+### When a usage query fails
+
+Usage endpoints rate-limit, and an account you are working in is the one most
+likely to be limited. When `claude-accounts`, `codex-accounts`,
+`grok-accounts`, `copilot-accounts` or `devin-accounts` `list` / `usage` gets
+HTTP 429, a 5xx or a network error, the row shows that account's last
+successful reading and `UPDATED` gives both the time of that reading and the
+error, e.g. `16:05 · ERR 429` (Claude puts the two on separate lines; see
+[Claude rate limits](#claude-rate-limits)).
+
+- Quota windows that have reset since the reading show `—`. When none is left,
+  or there is no earlier reading, `UPDATED` shows the error alone.
+- A rejected or missing login never shows an old reading.
+- `--json` is always live: a failed query has no usage numbers there.
+
 ### Copilot account details and balance
 
 `copilot-accounts list` shows `PROFILE`, `ACCOUNT`, `PLAN`, `ID`, `MONTH USED`,
@@ -763,8 +778,8 @@ shows percent used, time until reset, and used/total credits; `487.5 AIC` in
 `REMAINING` preserves GitHub's fractional balance. GitHub's percentage and
 credit counters can have different rounding. Unlimited quotas say `unlimited`.
 Copilot does not supply 5-hour/weekly windows or token expiry through these
-lookups, so those columns are omitted. `UPDATED` is the successful fetch time;
-`AUTH` is `valid`, `rejected` (HTTP 401), `missing`, or `unknown`.
+lookups, so those columns are omitted. `UPDATED` is the time of the
+reading shown; `AUTH` is `valid`, `rejected` (HTTP 401), `missing`, or `unknown`.
 
 `--json` adds `account`, `login`, `email`, `id`, and `auth` to each profile.
 The `usage` object includes `monthly`, `unit` (`AIC` or `requests`), `used`,
@@ -1081,6 +1096,7 @@ Saved profiles and shared settings live under `~/.ai-accounts`:
 ├── claude/live-usage.json
 ├── antigravity/accounts/
 ├── antigravity/usage-cache.json
+├── <claude|codex|grok|copilot|devin>/last-readings.json
 ├── grok/accounts/
 ├── vibe/accounts/
 ├── copilot/accounts/
@@ -1147,7 +1163,10 @@ this is a fallback, not a refusal, so existing headless setups keep working.
 
 `antigravity/usage-cache.json` holds the last quota reading seen for each agy
 profile — quota windows, plan and timestamp, but no credentials (see below for
-why it is kept). A plaintext-fallback profile JSON file does contain live
+why it is kept). `last-readings.json` under `claude/`, `codex/`, `grok/`,
+`copilot/` and `devin/` holds the same for the
+[failed-query fallback](#when-a-usage-query-fails), plus the account id or
+email it belongs to. A plaintext-fallback profile JSON file does contain live
 credentials: do not commit, publish, or share this directory. Writes use
 owner-only permissions and atomic replacement where the provider format
 allows it. Windows has no POSIX permission bits, so there the protection
