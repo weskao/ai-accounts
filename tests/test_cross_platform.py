@@ -488,6 +488,29 @@ class KeychainSecurityTests(unittest.TestCase):
                 capture_output=True,
             )
 
+    @unittest.skipUnless(u.IS_MACOS, "keychain round-trip is macOS-only")
+    def test_a_secret_too_long_for_a_hex_batch_line(self):
+        """`security -i` reads 4095 characters per line. A longer command used to
+        fail *and* leave the item holding a truncated secret, so switching broke
+        once the live login also carried a few MCP tokens."""
+        service, account = "ai-accounts self-test", "cli|roundtrip"
+        tricky = '{"a":"b c\'d/+=","e":"q\\"\\\\ $x `y` #z %s -w"}'
+        try:
+            for size in (2010, 2011, 3500):  # last that fits as hex, first that does not, far over
+                secret = tricky + "x" * (size - len(tricky))
+                with self.subTest(size=size):
+                    self.assertTrue(u.keychain_write(service, account, secret))
+                    self.assertEqual(u.keychain_read(service, account), secret)
+            for unfit in ("x" * 8000, "x\n" * 1500):  # too long either way; newline needs hex
+                with self.subTest(unfit=len(unfit)):
+                    self.assertFalse(u.keychain_write(service, account, unfit))
+                    self.assertEqual(u.keychain_read(service, account), secret)  # not truncated
+        finally:
+            u.subprocess.run(
+                ["security", "delete-generic-password", "-s", service, "-a", account],
+                capture_output=True,
+            )
+
     def _mocked_read(self, stdout: str) -> str | None:
         with mock.patch.object(u, "IS_MACOS", True), mock.patch.object(
             u.subprocess, "run", return_value=mock.Mock(returncode=0, stdout=stdout)
