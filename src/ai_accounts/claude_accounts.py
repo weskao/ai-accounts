@@ -952,7 +952,7 @@ def cmd_list(*, fetch_usage: bool = True, only_active: bool = False, json_output
     last = usage_cache.with_last_readings(
         "claude", [(p, email, usage) for (p, _o), email, usage in zip(profile_oauth, emails, usages)]
     )
-    # --json stays live-only: quota_reset compares its readings to detect a reset.
+    # Not in --json: quota_reset compares its readings, and these carry no usable time there.
     usages = usages if json_output else last
 
     if json_output:

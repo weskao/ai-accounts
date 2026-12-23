@@ -752,7 +752,8 @@ error, e.g. `16:05 · ERR 429` (Claude puts the two on separate lines; see
 - Quota windows that have reset since the reading show `—`. When none is left,
   or there is no earlier reading, `UPDATED` shows the error alone.
 - A rejected or missing login never shows an old reading.
-- `--json` is always live: a failed query has no usage numbers there.
+- `--json` never gets these saved numbers: a failed query has none there. Claude's own
+  rate-limit cache does show up in `--json`, with `refreshed_at` giving its time.
 
 ### Copilot account details and balance
 
