@@ -766,6 +766,11 @@ def _security_quote(value: str) -> str:
     return value.replace("\\", "\\\\").replace('"', '\\"')
 
 
+# `security -i` reads commands into a 4096-byte buffer. A longer line is cut in two:
+# the first half stores a truncated secret over the old one, the second half errors.
+_SECURITY_LINE_MAX = 4095
+
+
 def keychain_write(service: str, account: str, secret: str) -> bool:
     """Create-or-update a generic-password item. False off macOS or on failure."""
     if not IS_MACOS:
@@ -775,11 +780,16 @@ def keychain_write(service: str, account: str, secret: str) -> bool:
     # exited 0. Batch mode (`security -i`) takes the whole command over stdin,
     # which keeps the secret out of every argv (i.e. out of `ps`), and -X
     # hex-encodes it past the tokenizer's quoting and newline rules.
-    command = 'add-generic-password -U -s "{}" -a "{}" -X {}\n'.format(
-        _security_quote(service),
-        _security_quote(account),
-        secret.encode("utf-8").hex(),
-    )
+    item = f'add-generic-password -U -s "{_security_quote(service)}" -a "{_security_quote(account)}"'
+    command = f"{item} -X {secret.encode('utf-8').hex()}\n"
+    if len(command.encode("utf-8")) > _SECURITY_LINE_MAX:
+        # Quoted text is about half the size of hex, but only safe for plain ASCII.
+        if not (secret.isascii() and secret.isprintable()):
+            return False
+        command = f'{item} -w "{_security_quote(secret)}"\n'
+        # shortcut: ~3900-char ceiling, past it only argv (visible in `ps`) would fit
+        if len(command.encode("utf-8")) > _SECURITY_LINE_MAX:
+            return False
     try:
         result = subprocess.run(
             ["security", "-i"],

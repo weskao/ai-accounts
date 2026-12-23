@@ -70,7 +70,7 @@ def with_last_readings(
     One entry per saved profile; entries of deleted profiles go at the next write.
     """
     # shortcut: two runs at once can lose one's readings, lock the file if that ever matters.
-    path = autoswitch.config_path().parent / tool / "usage-cache.json"
+    path = autoswitch.config_path().parent / tool / "last-readings.json"
     cache = autoswitch._read_json(path)
     now = time.time()
     shown, fresh = [], {}
@@ -78,7 +78,7 @@ def with_last_readings(
         identity = list(key) if isinstance(key, tuple) else key  # as JSON gives it back
         if identity and usage.error is None and usage.refreshed_at is not None:
             fresh[profile.stem] = {"identity": identity, "snapshot": dataclasses.asdict(usage)}
-        elif identity and usage.error and usage.error.startswith(_TRANSIENT):
+        elif identity and usage.refreshed_at is None and (usage.error or "").startswith(_TRANSIENT):
             usage = _last_reading(cache.get(profile.stem), identity, usage, now)
         shown.append(usage)
     if fresh:

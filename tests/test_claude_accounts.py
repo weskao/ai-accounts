@@ -11,7 +11,7 @@ import unittest
 import urllib.error
 import urllib.request
 from contextlib import redirect_stderr, redirect_stdout
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -301,6 +301,182 @@ class WireFormatTests(unittest.TestCase):
         self.assertEqual(req.headers.get("Authorization"), "Bearer at-xyz")
 
 
+class UsageCacheTests(unittest.TestCase):
+    """The usage endpoint rate-limits per token, and the timer, `list` and the
+    statusline all poll it: replies are shared, and a 429 falls back to the last one."""
+
+    NOW = 1_800_000_000
+    LIMITED = "HTTP 429 from usage endpoint (retry after 1800s)"
+
+    @staticmethod
+    def _reply(used: float = 41.0) -> dict:
+        return {
+            "five_hour": {"utilization": 7.0, "resets_at": "2027-01-15T09:00:00Z"},  # NOW + 1h
+            "seven_day": {"utilization": used, "resets_at": "2027-01-20T08:00:00Z"},
+        }
+
+    def _fetch(self, reply, *, after: int = 0, token: str = "at") -> tuple[cu.UsageSnapshot, int]:
+        """(snapshot, requests sent) for one fetch at NOW + *after* seconds."""
+        with (
+            mock.patch.object(cu.time, "time", return_value=float(self.NOW + after)),
+            mock.patch.object(cu, "_request_usage", return_value=reply) as request,
+        ):
+            return cu.fetch_usage(token), request.call_count
+
+    def test_rate_limited_fetch_shows_the_last_good_reading_and_its_time(self) -> None:
+        self._fetch(self._reply())
+        snap, _ = self._fetch(self.LIMITED, after=600)
+        assert snap.five_hour is not None and snap.seven_day is not None
+        self.assertEqual((snap.five_hour.percentage, snap.seven_day.percentage), (7, 41))
+        self.assertEqual(snap.refreshed_at, self.NOW)
+        self.assertEqual(snap.error, self.LIMITED)  # auto-switch must not act on an old reading
+        updated = cu.format_refreshed_at(snap)
+        self.assertIn(cu.format_unix_time_compact(self.NOW), updated)
+        self.assertIn("ERR 429 · 30m", updated)
+
+    def test_no_request_is_sent_until_the_rate_limit_clears(self) -> None:
+        self._fetch(self.LIMITED)
+        snap, requests = self._fetch(self._reply(), after=600)
+        self.assertEqual(requests, 0)
+        self.assertEqual(snap.error, "HTTP 429 from usage endpoint (retry after 1200s)")
+        snap, requests = self._fetch(self._reply(), after=1800)
+        self.assertEqual((snap.error, requests), (None, 1))
+
+    def test_a_window_that_reset_since_the_last_reading_is_unknown(self) -> None:
+        self._fetch(self._reply())
+        snap, _ = self._fetch(self.LIMITED, after=2 * 3600)
+        self.assertIsNone(snap.five_hour)
+        self.assertIsNotNone(snap.seven_day)
+
+    def test_a_recent_reply_is_reused_then_refetched(self) -> None:
+        self._fetch(self._reply())
+        snap, requests = self._fetch(self._reply(50.0), after=60)
+        assert snap.seven_day is not None
+        self.assertEqual((snap.seven_day.percentage, snap.error, requests), (41, None, 0))
+        snap, requests = self._fetch(self._reply(50.0), after=300)
+        assert snap.seven_day is not None
+        self.assertEqual((snap.seven_day.percentage, requests), (50, 1))
+
+    def test_accounts_never_share_a_reading_and_no_token_is_stored(self) -> None:
+        self._fetch(self._reply(), token="secret-a")
+        snap, requests = self._fetch(self.LIMITED, token="secret-b")
+        self.assertEqual((snap.seven_day, requests), (None, 1))
+        self.assertNotIn("secret-", cu._cache_path().read_text(encoding="utf-8"))
+
+    def test_an_unusable_cache_still_fetches(self) -> None:
+        path = cu._cache_path()
+        path.parent.mkdir(parents=True)
+        for junk in ("not json", json.dumps({cu._cache_key("at"): {"fetched_at": "x", "reply": 3}})):
+            path.write_text(junk, encoding="utf-8")
+            snap, requests = self._fetch(self._reply())
+            self.assertEqual((snap.error, requests), (None, 1))
+        with mock.patch.object(cu.u, "file_lock", side_effect=PermissionError):
+            snap, _ = self._fetch(self._reply(), after=600)
+        self.assertIsNone(snap.error)
+
+    def test_a_rotated_token_of_the_same_account_keeps_its_last_reading(self) -> None:
+        with mock.patch.object(cu.time, "time", return_value=float(self.NOW)):
+            with mock.patch.object(cu, "_request_usage", return_value=self._reply()):
+                cu.fetch_usage("old-token", account="acct-a/org")
+            with (
+                mock.patch.object(cu, "_request_usage", return_value=self.LIMITED),
+                mock.patch.object(cu, "_CACHE_TTL_SEC", 0),
+            ):
+                snap = cu.fetch_usage("new-token", account="acct-a/org")
+        assert snap.seven_day is not None
+        self.assertEqual((snap.seven_day.percentage, snap.error), (41, self.LIMITED))
+
+
+class LiveUsageTests(unittest.TestCase):
+    """Claude Code's own 5h/7d numbers (saved by the statusline) fill in while the endpoint
+    answers 429, and only ever on the account they belong to."""
+
+    NOW = 1_800_000_000
+    MINE = NOW + 5 * 86400  # 7d resets, one per account
+    OTHER = NOW + 86400
+    LIMITED = cu.UsageSnapshot(None, None, "Pro", None, "HTTP 429 from usage endpoint (retry after 1800s)")
+
+    def setUp(self) -> None:
+        clock = mock.patch.object(cu.time, "time", return_value=float(self.NOW))
+        clock.start()
+        self.addCleanup(clock.stop)
+
+    def _live(self, *entries: tuple[int, int, int]) -> None:
+        """Save (7d reset, 5h %, seconds ago) readings the way the statusline does."""
+        path = cu._live_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps(
+                {
+                    str(reset): {
+                        "seen_at": self.NOW - ago,
+                        "five_hour": {"used_percentage": used, "resets_at": self.NOW + 3600},
+                        "seven_day": {"used_percentage": 47, "resets_at": reset},
+                    }
+                    for reset, used, ago in entries
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    def _known(self, account: str, reset: int) -> None:
+        """A successful endpoint reply that ties *account* to its 7d window."""
+        at = datetime.fromtimestamp(reset, timezone.utc).isoformat()
+        reply = {"five_hour": None, "seven_day": {"utilization": 79.0, "resets_at": at}}
+        with mock.patch.object(cu, "_request_usage", return_value=reply):
+            cu.fetch_usage("token-" + account, account=account)
+
+    def _used(self, snapshot: cu.UsageSnapshot) -> int | None:
+        return snapshot.five_hour.percentage if snapshot.five_hour else None
+
+    def test_the_only_unknown_account_gets_the_live_numbers(self) -> None:
+        self._known("b/org", self.OTHER)
+        self._live((self.OTHER, 90, 10), (self.MINE, 48, 60))
+        snap = cu.with_live_windows(self.LIMITED, "a/org", others=["b/org"], active=True)
+        assert snap.seven_day is not None
+        self.assertEqual((self._used(snap), snap.seven_day.percentage), (48, 47))
+        self.assertEqual(snap.seven_day.reset_time, self.MINE)
+        self.assertEqual(snap.refreshed_at, self.NOW - 60)
+        self.assertEqual(snap.error, self.LIMITED.error)
+
+    def test_a_known_window_matches_even_when_the_account_is_parked(self) -> None:
+        self._known("a/org", self.MINE)
+        self._live((self.MINE + 1, 48, 60))
+        snap = cu.with_live_windows(self.LIMITED, "a/org", others=["b/org"], active=False)
+        self.assertEqual(self._used(snap), 48)
+
+    def test_numbers_that_may_belong_to_another_account_are_not_shown(self) -> None:
+        self._live((self.MINE, 48, 60))
+        for others, active in ((["b/org"], True), ([None], True), ([], False)):  # b's window is unknown
+            snap = cu.with_live_windows(self.LIMITED, "a/org", others=others, active=active)
+            self.assertIsNone(self._used(snap), (others, active))
+        self._known("b/org", self.MINE)
+        snap = cu.with_live_windows(self.LIMITED, "a/org", others=["b/org"], active=True)
+        self.assertIsNone(self._used(snap))
+        self.assertIs(cu.with_live_windows(self.LIMITED, None, others=[], active=True), self.LIMITED)
+
+    def test_only_newer_numbers_replace_a_reading(self) -> None:
+        self._known("a/org", self.MINE)
+        self._live((self.MINE, 48, 60))
+        fetched = cu.UsageSnapshot(cu.UsageWindow(50, self.NOW + 3600, 300), None, "Pro", self.NOW, None)
+        self.assertIs(cu.with_live_windows(fetched, "a/org", others=[], active=True), fetched)
+
+    def test_a_five_hour_window_that_ended_is_unknown(self) -> None:
+        self._live((self.MINE, 48, 7200))
+        with mock.patch.object(cu.time, "time", return_value=float(self.NOW + 3601)):
+            snap = cu.with_live_windows(self.LIMITED, "a/org", others=[], active=True)
+        self.assertIsNone(snap.five_hour)
+        self.assertIsNotNone(snap.seven_day)
+
+    def test_a_broken_file_changes_nothing(self) -> None:
+        path = cu._live_path()
+        path.parent.mkdir(parents=True)
+        for junk in ("nope", "[]", '{"x": 1}', json.dumps({str(self.MINE): {"seen_at": "x", "seven_day": 3}})):
+            path.write_text(junk, encoding="utf-8")
+            snap = cu.with_live_windows(self.LIMITED, "a/org", others=[], active=True)
+            self.assertIs(snap, self.LIMITED, junk)
+
+
 class _HomeMixin(unittest.TestCase):
     home: Path = Path()
     keychain: str | None = None
@@ -544,6 +720,53 @@ class ProfileCommandTests(_HomeMixin):
         self.assertIn("1W USED", text)
         self.assertEqual(text.count("ACTIVE"), 1)
 
+    def test_list_shows_live_numbers_while_the_active_account_is_rate_limited(self) -> None:
+        now = int(time.time())
+        ids = {"accountUuid": "uuid-a", "organizationUuid": "org"}
+        active = {**_oauth(access="at-a", refresh="rt-a"), **ids}
+        self.write_profile("a", active)
+        self.set_active(active)
+        self.mark_current("a")
+        self.write_profile("b", {**_oauth(access="at-b", refresh="rt-b"), **ids, "accountUuid": "uuid-b"})
+        week = datetime.fromtimestamp(now + 86400, timezone.utc).isoformat()
+        cu._live_path().parent.mkdir(parents=True, exist_ok=True)
+        cu._live_path().write_text(
+            json.dumps(
+                {
+                    str(now + 5 * 86400): {
+                        "seen_at": now,
+                        "five_hour": {"used_percentage": 48, "resets_at": now + 3600},
+                        "seven_day": {"used_percentage": 47, "resets_at": now + 5 * 86400},
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        def request(token, **_kwargs):
+            if token == "at-a":
+                return "HTTP 429 from usage endpoint (retry after 1800s)"
+            return {"seven_day": {"utilization": 79.0, "resets_at": week}}
+
+        with (
+            mock.patch.object(cu, "_request_usage", side_effect=request),
+            mock.patch.object(ca, "_print_accounts_table") as table,
+        ):
+            self.quiet(ca.cmd_list)  # fills b's window; a and b are fetched in parallel
+            self.quiet(lambda: ca.cmd_list(only_active=True))
+        row = table.call_args.args[0][0]
+        self.assertIn("48%", row["usage_5h"])
+        self.assertIn("47%", row["usage_1week"])
+
+    def test_autoswitch_and_list_share_one_reading_per_account(self) -> None:
+        oauth = {**_oauth(access="at-a", refresh="rt-a"), "accountUuid": "uuid-a", "organizationUuid": "org"}
+        self.write_profile("a", oauth)
+        reply = {"seven_day": {"utilization": 12.0, "resets_at": "2099-01-01T00:00:00Z"}}
+        with mock.patch.object(cu, "_request_usage", return_value=reply) as request:
+            ca._autoswitch_probe("a", {**oauth, "accessToken": "rotated"})
+            self.quiet(ca.cmd_list)
+        self.assertEqual(request.call_count, 1)
+
     def _active_profile_with_email(self, saved: dict, live: dict) -> None:
         (self.home / "accounts" / "active.json").write_text(
             json.dumps({"claudeAiOauth": saved, "aiAccountsAccount": {"email": "user@example.com"}}),
@@ -567,7 +790,8 @@ class ProfileCommandTests(_HomeMixin):
         row = next(line for line in ca._ANSI_RE.sub("", output).splitlines() if " active " in line)
         self.assertIn("45%", row)
         self.assertIn("98%", row)
-        self.assertIn(f"{datetime.fromtimestamp(now):%H:%M} · ERR 429", row)
+        self.assertIn(f"{datetime.fromtimestamp(now):%H:%M}", output)
+        self.assertIn("ERR 429", output)
         # --json stays live-only: quota-reset detection must not take an old reading for a new one.
         self.assertIsNone(json.loads(as_json)[0]["usage"]["weekly"])
 
@@ -1256,7 +1480,7 @@ class AutoswitchCommandTests(_HomeMixin):
         self.write_profile("beta", _oauth(access="at-beta", refresh="rt-beta"))
         self.mark_current("alpha")
 
-        def fake_fetch(access_token, *, plan=None, timeout=20):
+        def fake_fetch(access_token, *, plan=None, timeout=20, account=None):
             pct = 93 if access_token == "at-alpha" else 5
             return cu.UsageSnapshot(
                 five_hour=None,
@@ -1322,7 +1546,7 @@ class AutoswitchCommandTests(_HomeMixin):
 
         probed: list[str] = []
 
-        def fake_fetch(access_token, *, plan=None, timeout=20):
+        def fake_fetch(access_token, *, plan=None, timeout=20, account=None):
             probed.append(access_token)
             return self._snapshot(95 if access_token == "at-alpha" else 92)
 
@@ -1347,7 +1571,7 @@ class AutoswitchCommandTests(_HomeMixin):
         self.write_profile("gamma", _oauth(access="at-gamma", refresh="rt-gamma"))
         self.mark_current("alpha")
 
-        def fake_fetch(access_token, *, plan=None, timeout=20):
+        def fake_fetch(access_token, *, plan=None, timeout=20, account=None):
             if access_token == "at-alpha":
                 return self._snapshot(95)
             if access_token == "at-beta":
@@ -1387,7 +1611,7 @@ class AutoswitchCommandTests(_HomeMixin):
         self.write_profile("beta", _oauth(access="at-beta", refresh="rt-beta"))
         self.mark_current("alpha")
 
-        def fake_fetch(access_token, *, plan=None, timeout=20):
+        def fake_fetch(access_token, *, plan=None, timeout=20, account=None):
             return self._snapshot(95 if access_token == "at-alpha" else 10)
 
         # When: cmd_autoswitch runs
@@ -1443,7 +1667,73 @@ class AutoswitchCommandTests(_HomeMixin):
         self.write_profile("beta", _oauth(access="at-beta", refresh="rt-beta"))
         self.mark_current("alpha")
 
-    def _fetch_alpha_exhausted(self, access_token, *, plan=None, timeout=20):
+    def _autoswitch_while_limited(
+        self, *, live_pct=None, seen_ago=30, beta_known=True, last_pct=None, error="HTTP 429 from usage endpoint"
+    ) -> tuple[mock.Mock, str]:
+        """cmd_autoswitch while active alpha's lookup fails with *error* and spare beta is
+        fresh. *live_pct*: Claude Code's own number; *last_pct*: alpha's last reply, 5 min old."""
+        self._enable_autoswitch()
+        now = int(time.time())
+        alpha_week, beta_week = now + 5 * 86400, now + 86400
+        logins = {
+            name: {**_oauth(access=f"at-{name}", refresh=f"rt-{name}"), "accountUuid": name, "organizationUuid": "org"}
+            for name in ("alpha", "beta")
+        }
+        for name, oauth in logins.items():
+            self.write_profile(name, oauth)
+        self.set_active(logins["alpha"])
+        self.mark_current("alpha")
+
+        def reply(pct: int, week: int) -> dict:
+            at = datetime.fromtimestamp(week, timezone.utc).isoformat()
+            return {name: {"utilization": pct, "resets_at": at} for name in ("five_hour", "seven_day")}
+
+        cache = {}
+        if beta_known:
+            cache["beta/org"] = {"fetched_at": now - 300, "reply": reply(10, beta_week)}
+        if last_pct is not None:
+            cache["alpha/org"] = {"fetched_at": now - 300, "reply": reply(last_pct, alpha_week)}
+        cu._cache_path().parent.mkdir(parents=True, exist_ok=True)
+        cu._cache_path().write_text(json.dumps(cache), encoding="utf-8")
+        if live_pct is not None:
+            window = {"used_percentage": live_pct, "resets_at": alpha_week}
+            entry = {"seen_at": now - seen_ago, "five_hour": window, "seven_day": window}
+            cu._live_path().write_text(json.dumps({str(alpha_week): entry}), encoding="utf-8")
+
+        def request(token, **_kwargs):
+            return error if token == "at-alpha" else reply(10, beta_week)
+
+        with mock.patch.object(cu, "_request_usage", side_effect=request), \
+                mock.patch.object(ca, "cmd_switch", return_value=0) as switch, \
+                mock.patch.object(ca, "_autoswitch_resume", return_value=False):
+            _rc, out, err = self.capture(ca.cmd_autoswitch)
+        return switch, out + err
+
+    def test_a_rate_limited_active_account_switches_on_claude_codes_own_numbers(self):
+        switch, _ = self._autoswitch_while_limited(live_pct=95)
+        switch.assert_called_once_with("beta")
+
+    def test_a_rate_limited_active_account_below_the_threshold_stays(self):
+        switch, text = self._autoswitch_while_limited(live_pct=40)
+        switch.assert_not_called()
+        self.assertNotIn("Could not determine usage", text)
+
+    def test_live_numbers_that_are_old_or_may_be_another_accounts_never_switch(self):
+        for case in ({"seen_ago": 11 * 60}, {"beta_known": False}):
+            with self.subTest(case):
+                switch, text = self._autoswitch_while_limited(live_pct=95, **case)
+                switch.assert_not_called()
+                self.assertIn("Could not determine usage", text)
+
+    def test_live_numbers_stand_in_for_a_429_only(self):
+        switch, _ = self._autoswitch_while_limited(live_pct=95, error="HTTP 401 from usage endpoint")
+        switch.assert_not_called()
+
+    def test_the_last_reply_alone_never_switches_a_rate_limited_account(self):
+        switch, _ = self._autoswitch_while_limited(last_pct=95)
+        switch.assert_not_called()
+
+    def _fetch_alpha_exhausted(self, access_token, *, plan=None, timeout=20, account=None):
         return self._snapshot(95 if access_token == "at-alpha" else 10)
 
     def _autoswitch_on_a_tty(self, fake_run) -> tuple[int, str]:
@@ -1540,7 +1830,7 @@ class AutoswitchCommandTests(_HomeMixin):
         self.write_profile("gamma", _oauth(access="at-gamma", refresh="rt-gamma"))
         self.mark_current("alpha")
 
-        def fake_fetch(access_token, *, plan=None, timeout=20):
+        def fake_fetch(access_token, *, plan=None, timeout=20, account=None):
             if access_token == "at-alpha":
                 return self._snapshot(95)
             if access_token == "at-beta":

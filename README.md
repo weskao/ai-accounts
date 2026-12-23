@@ -645,6 +645,37 @@ usage columns. It is read from the usage endpoint's `limits` entry of kind
 `weekly_scoped` scoped to the Fable model. The column disappears when no account
 reports a Fable cap; a dim `—` means that account has none (or the lookup failed).
 
+### Claude rate limits
+
+Claude's usage endpoint limits how often each login may ask. `claude-accounts` keeps the
+last reply in `~/.ai-accounts/claude/usage-cache.json` and shares it between `list`,
+`usage` and the timer for 2 minutes. On a 429 it sends nothing more until the limit
+clears, and shows the last reading (up to a day old): `UPDATED` then has the time of that
+reading plus `ERR 429 · 28m`, the time until the next try. A window that has reset since
+shows `—`. Auto-switch ignores these old readings.
+
+Claude Code itself gets the real 5h and weekly numbers with every reply and passes them
+to your [status line](https://code.claude.com/docs/en/statusline) as `rate_limits`. If
+your status line script saves them to `~/.ai-accounts/claude/live-usage.json`, `list` and
+`usage` show them whenever they are newer, also during a 429 (`FABLE 1W`, resets and
+credits still need the endpoint). Auto-switch uses them too while the active account gets
+a 429, if they are at most 10 minutes old:
+
+```json
+{"1798531200": {"seen_at": 1798020000,
+                "five_hour": {"used_percentage": 48, "resets_at": 1798029000},
+                "seven_day": {"used_percentage": 47, "resets_at": 1798531200}}}
+```
+
+The key is the weekly reset time, which tells the accounts apart: the numbers name no
+account. A reading that could belong to another saved account is not shown. Set `seen_at`
+only when a new reply arrives, not on every redraw. A refused request ("You've hit your
+5-hour limit") counts as a reply: save that window as `100`, because `rate_limits` can still
+show the number from before. The refusal is the last assistant line of the session's
+transcript, with `quotaLimits.status` set to `rejected`; use it only when its `resetsAt` is
+the window's own `resets_at`. A status line should not call the usage endpoint itself: that
+uses up the same limit.
+
 ### Claude credits
 
 Claude's paid extra usage ("credits", spent once the plan limits run out) shows
@@ -715,12 +746,14 @@ likely to be limited. When `claude-accounts`, `codex-accounts`,
 `grok-accounts`, `copilot-accounts` or `devin-accounts` `list` / `usage` gets
 HTTP 429, a 5xx or a network error, the row shows that account's last
 successful reading and `UPDATED` gives both the time of that reading and the
-error, e.g. `16:05 · ERR 429`.
+error, e.g. `16:05 · ERR 429` (Claude puts the two on separate lines; see
+[Claude rate limits](#claude-rate-limits)).
 
 - Quota windows that have reset since the reading show `—`. When none is left,
   or there is no earlier reading, `UPDATED` shows the error alone.
 - A rejected or missing login never shows an old reading.
-- `--json` is always live: a failed query has no usage numbers there.
+- `--json` never gets these saved numbers: a failed query has none there. Claude's own
+  rate-limit cache does show up in `--json`, with `refreshed_at` giving its time.
 
 ### Copilot account details and balance
 
@@ -1060,9 +1093,11 @@ Saved profiles and shared settings live under `~/.ai-accounts`:
 ├── codex/accounts/
 ├── codex/backups/
 ├── claude/accounts/
+├── claude/usage-cache.json
+├── claude/live-usage.json
 ├── antigravity/accounts/
 ├── antigravity/usage-cache.json
-├── <claude|codex|grok|copilot|devin>/usage-cache.json
+├── <claude|codex|grok|copilot|devin>/last-readings.json
 ├── grok/accounts/
 ├── vibe/accounts/
 ├── copilot/accounts/
@@ -1129,7 +1164,7 @@ this is a fallback, not a refusal, so existing headless setups keep working.
 
 `antigravity/usage-cache.json` holds the last quota reading seen for each agy
 profile — quota windows, plan and timestamp, but no credentials (see below for
-why it is kept). `usage-cache.json` under `claude/`, `codex/`, `grok/`,
+why it is kept). `last-readings.json` under `claude/`, `codex/`, `grok/`,
 `copilot/` and `devin/` holds the same for the
 [failed-query fallback](#when-a-usage-query-fails), plus the account id or
 email it belongs to. A plaintext-fallback profile JSON file does contain live

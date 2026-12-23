@@ -775,6 +775,17 @@ class CollectTests(unittest.TestCase):
 
         self.assertEqual([(event.used_pct, event.reset_at_bound) for event in events], [(40, True)])
 
+    def test_a_cached_claude_reading_keeps_the_time_it_was_taken(self) -> None:
+        claude = next(p for p in PROVIDERS if p.key == "claude")
+        payload = [{"name": "work", "usage": {"refreshed_at": 950, "hourly": {"percent": 40, "reset_time": 18_950}}}]
+        done = subprocess.CompletedProcess([], 0, stdout=json.dumps(payload))
+        with mock.patch.object(qr.u, "run", return_value=done):
+            snapshot = qr._collect_one(claude)
+
+        state, _ = qr.detect({}, {"claude": snapshot}, now=1100, min_used_pct=90)
+
+        self.assertEqual(state["claude/work/hourly"]["seen_at"], 950)
+
     def test_carries_the_reported_plan_onto_every_window(self) -> None:
         # detect() needs the plan to tell an upgrade's rescaled percentage
         # from a real reset, so collection has to carry it through.

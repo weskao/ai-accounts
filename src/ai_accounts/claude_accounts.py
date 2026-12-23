@@ -329,6 +329,13 @@ def _claims_from_oauth(oauth: dict) -> dict:
     }
 
 
+def _account_id(oauth: dict) -> str | None:
+    """``accountUuid/organizationUuid``: one email can hold seats in several organizations,
+    each with its own limits. None for a login saved without them."""
+    ids = oauth.get("accountUuid"), oauth.get("organizationUuid")
+    return "/".join(ids) if all(isinstance(i, str) and i for i in ids) else None
+
+
 def _claims_from_text(text: str) -> dict | None:
     try:
         oauth = _extract_oauth(json.loads(text))
@@ -882,6 +889,7 @@ def cmd_list(*, fetch_usage: bool = True, only_active: bool = False, json_output
     profile_oauth = [
         (p, (live_oauth if p == active_profile else None) or _read_profile_oauth(p) or {}) for p in profiles
     ]
+    account_ids = [_account_id(o) for _p, o in profile_oauth]
     if only_active:
         if active_profile is None:
             if json_empty_list(json_output):
@@ -899,7 +907,9 @@ def cmd_list(*, fetch_usage: bool = True, only_active: bool = False, json_output
         if not (isinstance(access_token, str) and access_token):
             return empty_usage
         claims = _claims_from_oauth(oauth) if oauth else None
-        usage = claude_usage.fetch_usage(access_token, plan=(claims or {}).get("plan"))
+        usage = claude_usage.fetch_usage(
+            access_token, plan=(claims or {}).get("plan"), account=_account_id(oauth)
+        )
         if usage.error and usage.error.startswith(("HTTP 401", "HTTP 403")):
             return empty_usage
         return usage
@@ -914,6 +924,16 @@ def cmd_list(*, fetch_usage: bool = True, only_active: bool = False, json_output
                 "Fetching Claude usage…",
                 labels=[p.stem for p, _ in profile_oauth],
             )
+        # After every fetch: telling accounts apart needs the others' windows.
+        usages = [
+            claude_usage.with_live_windows(
+                usage,
+                (account := _account_id(oauth)),
+                others=[other for other in account_ids if other is None or other != account],
+                active=profile_path == active_profile,
+            )
+            for (profile_path, oauth), usage in zip(profile_oauth, usages)
+        ]
     else:
         usages = [empty_usage] * len(profiles)
 
@@ -932,7 +952,7 @@ def cmd_list(*, fetch_usage: bool = True, only_active: bool = False, json_output
     last = usage_cache.with_last_readings(
         "claude", [(p, email, usage) for (p, _o), email, usage in zip(profile_oauth, emails, usages)]
     )
-    # --json stays live-only: quota_reset compares its readings to detect a reset.
+    # Not in --json: quota_reset compares its readings, and these carry no usable time there.
     usages = usages if json_output else last
 
     if json_output:
@@ -1083,8 +1103,27 @@ def cmd_switch_interactive() -> int:
 # activating it, and how to actually switch. The engine owns every decision
 # (threshold, candidate selection, notifications) — see autoswitch.py.
 
+# Two timer ticks: an account in use reports with every reply, so older numbers mean idle.
+_LIVE_USAGE_MAX_AGE_SEC: Final = 10 * 60
+
+
+def _live_usage_while_limited(
+    snapshot: claude_usage.UsageSnapshot, account: str | None
+) -> claude_usage.UsageSnapshot | None:
+    """The active account's recent numbers from Claude Code itself, for a 429 *snapshot*."""
+    # Metadata only: the ids are no secret, so no keychain read per profile.
+    ids = [_account_id(_extract_oauth(ps.load_metadata(p)) or {}) for p in _account_dir().glob("*.json")]
+    live = claude_usage.with_live_windows(
+        snapshot, account, others=[i for i in ids if i is None or i != account], active=True
+    )
+    if live is snapshot or time.time() - (live.refreshed_at or 0) > _LIVE_USAGE_MAX_AGE_SEC:
+        return None
+    return live
+
+
 def _autoswitch_probe(name: str, oauth: dict | None = None) -> claude_usage.UsageWindow | None:
     """Probe live OAuth for the active profile, or read the spare's own token."""
+    active = oauth is not None
     if oauth is None:
         profile_file = _profile_file(name)
         if profile_file is None or not profile_file.is_file():
@@ -1094,9 +1133,14 @@ def _autoswitch_probe(name: str, oauth: dict | None = None) -> claude_usage.Usag
     if not (isinstance(access_token, str) and access_token):
         return None
     claims = _claims_from_oauth(oauth) if oauth else None
-    snapshot = claude_usage.fetch_usage(access_token, plan=(claims or {}).get("plan"))
+    account = _account_id(oauth or {})
+    snapshot = claude_usage.fetch_usage(access_token, plan=(claims or {}).get("plan"), account=account)
     if snapshot.error:
-        return None
+        limited = active and snapshot.error.startswith("HTTP 429")
+        live = _live_usage_while_limited(snapshot, account) if limited else None
+        if live is None:
+            return None
+        snapshot = live
     return autoswitch.pick_window(snapshot.five_hour, snapshot.seven_day)
 
 

@@ -64,6 +64,13 @@ def test_login_problem_is_not_papered_over(profile, error) -> None:
     assert _list(profile, _failed(error)) == _failed(error)
 
 
+def test_newer_reading_the_tool_already_carries_is_not_replaced(profile) -> None:
+    now = int(time.time())
+    _list(profile, _good(now - 600))
+    own = UsageSnapshot(None, UsageWindow(80, now + 86400, 10080), "Max", now, _LIMITED)
+    assert _list(profile, own) == own
+
+
 def test_reading_of_another_account_is_never_shown(profile) -> None:
     _list(profile, _good(int(time.time())))
     assert _list(profile, _failed(), "other@example.com") == _failed()
@@ -102,13 +109,13 @@ def test_removed_profile_leaves_the_cache_and_unlisted_ones_stay(profile) -> Non
         _list(path, _good(now))
     gone.unlink()
     _list(profile, _good(now))
-    cache = json.loads((autoswitch.config_path().parent / "claude" / "usage-cache.json").read_text(encoding="utf-8"))
+    cache = json.loads((autoswitch.config_path().parent / "claude" / "last-readings.json").read_text(encoding="utf-8"))
     assert sorted(cache) == ["other", "work"]
 
 
 @pytest.mark.parametrize("content", ["", "[]", '{"work": 1}', '{"work": {"identity": "user@example.com", "snapshot": {}}}'])
 def test_unusable_cache_file_reads_as_no_reading(profile, content) -> None:
-    path = autoswitch.config_path().parent / "claude" / "usage-cache.json"
+    path = autoswitch.config_path().parent / "claude" / "last-readings.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content, encoding="utf-8")
     assert _list(profile, _failed()) == _failed()
