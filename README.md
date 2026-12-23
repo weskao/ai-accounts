@@ -645,6 +645,33 @@ usage columns. It is read from the usage endpoint's `limits` entry of kind
 `weekly_scoped` scoped to the Fable model. The column disappears when no account
 reports a Fable cap; a dim `—` means that account has none (or the lookup failed).
 
+### Claude rate limits
+
+Claude's usage endpoint limits how often each login may ask. `claude-accounts` keeps the
+last reply in `~/.ai-accounts/claude/usage-cache.json` and shares it between `list`,
+`usage` and the timer for 2 minutes. On a 429 it sends nothing more until the limit
+clears, and shows the last reading (up to a day old): `UPDATED` then has the time of that
+reading plus `ERR 429 · 28m`, the time until the next try. A window that has reset since
+shows `—`. Auto-switch ignores these old readings.
+
+Claude Code itself gets the real 5h and weekly numbers with every reply and passes them
+to your [status line](https://code.claude.com/docs/en/statusline) as `rate_limits`. If
+your status line script saves them to `~/.ai-accounts/claude/live-usage.json`, `list` and
+`usage` show them whenever they are newer, also during a 429 (`FABLE 1W`, resets and
+credits still need the endpoint). Auto-switch uses them too while the active account gets
+a 429, if they are at most 10 minutes old:
+
+```json
+{"1798531200": {"seen_at": 1798020000,
+                "five_hour": {"used_percentage": 48, "resets_at": 1798029000},
+                "seven_day": {"used_percentage": 47, "resets_at": 1798531200}}}
+```
+
+The key is the weekly reset time, which tells the accounts apart: the numbers name no
+account. A reading that could belong to another saved account is not shown. Set `seen_at`
+only when a new reply arrives, not on every redraw. A status line should not call the
+usage endpoint itself: that uses up the same limit.
+
 ### Claude credits
 
 Claude's paid extra usage ("credits", spent once the plan limits run out) shows
@@ -1046,6 +1073,8 @@ Saved profiles and shared settings live under `~/.ai-accounts`:
 ├── codex/accounts/
 ├── codex/backups/
 ├── claude/accounts/
+├── claude/usage-cache.json
+├── claude/live-usage.json
 ├── antigravity/accounts/
 ├── antigravity/usage-cache.json
 ├── grok/accounts/

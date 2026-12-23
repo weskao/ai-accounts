@@ -178,7 +178,7 @@ class TestCredits(unittest.TestCase):
         with mock.patch.object(cu, "_request_usage", return_value={**_WINDOWS, "extra_usage": _EXTRA}):
             self.assertEqual(cu.fetch_usage("token-placeholder").credits.used_minor, 6626)
         with mock.patch.object(cu, "_request_usage", return_value={**_WINDOWS, "extra_usage": 7}):
-            snap = cu.fetch_usage("token-placeholder")
+            snap = cu.fetch_usage("other-token-placeholder")  # not the cached reply
         self.assertIsNone(snap.credits)
         self.assertEqual(snap.five_hour.percentage, 12)
 
@@ -194,7 +194,10 @@ _FABLE_LIMIT = {
 
 class TestFableWeekly(unittest.TestCase):
     def fetch(self, limits: object) -> cu.UsageSnapshot:
-        with mock.patch.object(cu, "_request_usage", return_value={**_WINDOWS, "limits": limits}):
+        with (
+            mock.patch.object(cu, "_request_usage", return_value={**_WINDOWS, "limits": limits}),
+            mock.patch.object(cu, "_CACHE_TTL_SEC", 0),  # each call parses its own reply
+        ):
             return cu.fetch_usage("token-placeholder")
 
     def test_fable_weekly_scoped_limit_becomes_a_seven_day_window(self) -> None:

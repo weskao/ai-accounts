@@ -302,7 +302,7 @@ def _collect_one(provider: Provider, expiries: Expiries | None = None) -> Provid
         plan = entry.get("plan")
         if not isinstance(plan, str) or not plan:
             plan = None
-        refreshed_at = usage.get("refreshed_at") if provider.key == "codex" else None
+        refreshed_at = usage.get("refreshed_at") if provider.key in ("codex", "claude") else None
         observed_at = refreshed_at if type(refreshed_at) is int else None
         for window in provider.reset_windows:
             raw = usage.get(window)
