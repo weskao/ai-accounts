@@ -1,3 +1,16 @@
+## [0.36.1] - 2026-12-23
+
+### 🐛 Bug Fixes
+
+- **claude:** Keep usage correct during 429s
+- **keychain:** Store long secrets without truncation
+- **usage:** Keep last reading when a query fails
+
+### 📚 Documentation
+
+- **readme:** Count refused requests as replies
+- **release:** Require english release notes
+- **readme:** Correct what --json shows after a 429
 ## [0.36.0] - 2026-12-22
 
 ### 🚀 Features
