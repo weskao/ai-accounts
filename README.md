@@ -282,13 +282,13 @@ setup` takes them over on purpose. Diagnostic commands (`migrate`, `doctor`,
 `--version`, `help`) skip the check. `AI_ACCOUNTS_NO_AUTO_MIGRATE=1` turns it off.
 
 **Repair never enables anything you did not set up.** Hooks are re-installed
-only if at least one ai-accounts Stop hook exists, and the timer only if it is
+only if at least one ai-accounts hook exists, and the timer only if it is
 registered: after `ai-accounts uninstall-timer` it stays off. The auto-update job
 follows the same rule. The one exception is the AI CLI update job, whose setting is
 on by default: it is registered wherever another ai-accounts job or hook is already
 installed, unless you turned `cli_update` off. Existing unrelated
 hooks, every config flag and the timer interval are preserved. The hook
-installer manages Codex, Claude and Antigravity Stop hooks; the timer covers
+installer manages Codex, Claude and Antigravity hooks. The timer covers
 the rest. A missing vendor CLI (`claude`, `codex`, `grok`, …) is reported,
 never installed: its hook starts working once you install that CLI. On macOS,
 an editable install from `~/Documents`, `~/Desktop` or `~/Downloads` is
@@ -351,7 +351,7 @@ the exit code never changes. Turn it off with
 | `ai-accounts migrate [status \| --dry-run]` | Migrate local data and repair hooks/timer (runs automatically after an upgrade) |
 | `codex-accounts` | Manage Codex profiles, show quota, and get scheduled and early reset notices |
 | `codex-accounts switch [<name>]` | Switch profiles and wait for the shared Codex daemon to reload |
-| `codex-accounts autoswitch` | Switch when the quota threshold is reached and reload the shared Codex daemon |
+| `codex-accounts autoswitch` | Check quota on demand, after a turn or failed request, and on the timer. Reload the shared daemon after switching |
 | `claude-accounts` | Manage Claude Code profiles and quota usage |
 | `agy-accounts` | Manage Antigravity profiles and quota usage |
 | `grok-accounts` | Manage Grok Build OAuth profiles |
@@ -434,8 +434,12 @@ column shows the duration beside each percentage. A dash means the value is unav
 The background timer watches both quota windows for every saved Codex profile.
 It also reports when a window with prior usage clears to 0% ahead of schedule.
 See [Quota-reset notifications](#quota-reset-notifications).
-When auto-switch is enabled, Codex checks the configured window on every
-scheduled tick as well as through its Stop hook.
+When auto-switch is enabled, Codex checks the configured window on each
+scheduled tick and at `Stop`. A request that hits a usage limit can end the
+turn without `Stop`. The `PostModelRequest` hook runs the same check for failed
+requests. Completed and cancelled requests skip this extra check.
+After setup or upgrade, open `/hooks` in Codex to review and trust the new
+hook. The timer still works if the hook is unavailable or awaiting review.
 
 `codex-accounts switch` (including the picker) and `codex-accounts autoswitch`
 restart an existing local shared Codex daemon after installing the selected
@@ -448,7 +452,7 @@ recovery command.
 No daemon is started when none exists; older Codex and standalone sessions
 must be reopened to use the account.
 `CODEX_AUTH_JSON` must point to `$CODEX_HOME/auth.json` when using a shared daemon.
-Scheduled auto-switches also reload the daemon. The Codex Stop hook runs its
+Scheduled auto-switches also reload the daemon. Each Codex hook runs its
 auto-switch check in the background so the hook can finish before the daemon
 drains. `save` stores the current login. Use `switch <profile_name>` to apply it
 to a running shared daemon.
@@ -517,7 +521,7 @@ official `claude auth login` in each.
 
 | Command | Worth knowing |
 | --- | --- |
-| `claude-accounts` | `login-switch` runs `claude auth login`; auto-switch checks the current Claude Code login's quota |
+| `claude-accounts` | `login-switch` runs `claude auth login`. Auto-switch checks quota after normal stops, rate-limit or billing failures, and on the timer |
 | `agy-accounts` | `list` is slow (one account at a time) — see [Fast Antigravity lists](#fast-antigravity-lists); `usage` checks only the active account; `api-schema` prints agy's reply fields for [change watching](#watching-agys-api-for-changes) |
 | `grok-accounts` | `list` shows SuperGrok plan and weekly usage; auto-switch checks the live login's weekly window |
 | `vibe-accounts` | API-key profiles with no quota data; `refresh` is not needed for static keys; no auto-switch |
@@ -1300,7 +1304,12 @@ To restart or re-register the timer on any supported OS, re-run
 the systemd user timer on Linux (or replaces the cron entry), and replaces the
 Task Scheduler task on Windows. `ai-accounts config` changes are read on the
 next timer tick; they do not require a restart.
-On macOS and Linux, the timer and Stop hooks also look in `~/.local/bin`,
+Claude Code sends `StopFailure` on API errors. The installer registers it for
+`rate_limit` and `billing_error` alongside the regular `Stop` hook. Both Claude
+and Codex recheck live quota before switching. A request error alone cannot
+trigger a switch or replay the failed request.
+
+On macOS and Linux, the timer and event hooks also look in `~/.local/bin`,
 `~/bin`, and `/usr/local/bin` for provider CLIs. On macOS they also look in
 `/opt/homebrew/bin`.
 Telegram notifications from timer runs include the scheduler and job label:

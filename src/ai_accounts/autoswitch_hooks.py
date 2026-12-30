@@ -7,12 +7,11 @@ import os
 import shlex
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import TypeAlias, cast
 
 from . import _utils as u
-from . import autoswitch
 from ._utils import log_yellow
 
 MANAGED_HOOK = "ai-accounts-autoswitch"
@@ -24,10 +23,14 @@ _MODULES = {
     "claude": "ai_accounts.claude_accounts",
     "agy": "ai_accounts.gemini_accounts",
 }
+_GROUPED_EVENTS = {
+    "codex": ("Stop", "PostModelRequest"),
+    "claude": ("Stop", "StopFailure"),
+}
 
 
 def command(provider: str) -> str:
-    """The stable, shell-safe command installed in a provider's Stop hook."""
+    """The stable, shell-safe command installed in a provider's lifecycle hook."""
     args = [sys.executable, "-m", "ai_accounts.autoswitch_hooks", "run", provider]
     if u.IS_WINDOWS:
         return subprocess.list2cmdline(args)
@@ -81,6 +84,8 @@ def _load(path: Path) -> JsonObject:
 
 
 def _save(path: Path, data: JsonObject) -> None:
+    from . import autoswitch
+
     autoswitch._write_private(path, json.dumps(data, indent=2) + "\n")  # pyright: ignore[reportPrivateUsage]  # canonical atomic 0600 writer
 
 
@@ -113,36 +118,47 @@ def _handlers(group: JsonValue) -> JsonList | None:
     return value if isinstance(value, list) else None
 
 
-def _install_grouped_stop(data: JsonObject, provider: str) -> bool:
-    hooks_value = data.get("hooks")
-    if hooks_value is None:
-        hooks: JsonObject = {}
-        data["hooks"] = hooks
-    elif not isinstance(hooks_value, dict):
-        raise ValueError("hooks must be a JSON object")
-    else:
-        hooks = hooks_value
-    stop_value = hooks.get("Stop")
-    if stop_value is None:
-        stop: JsonList = []
-        hooks["Stop"] = stop
-    elif not isinstance(stop_value, list):
-        raise ValueError("hooks.Stop must be a JSON array")
-    else:
-        stop = stop_value
-    value = command(provider)
-    if _managed_commands(stop, provider) == [value]:
-        return False
-    _prune_managed(stop, provider)
-    stop.append({"hooks": [{"type": "command", "command": value, "timeout": 30}]})
-    return True
+def _grouped_update(provider: str, *, remove: bool = False) -> Callable[[JsonObject], bool]:
+    def update(data: JsonObject) -> bool:
+        hooks = data.get("hooks")
+        if hooks is None and not remove:
+            hooks = data["hooks"] = {}
+        if not isinstance(hooks, dict):
+            if remove:
+                return False
+            raise ValueError("hooks must be a JSON object")
+        changed = False
+        for event in _GROUPED_EVENTS[provider]:
+            groups = hooks.get(event)
+            if remove:
+                if isinstance(groups, list):
+                    changed |= _prune_managed(groups, provider)
+                continue
+            if groups is None:
+                groups = hooks[event] = []
+            elif not isinstance(groups, list):
+                raise ValueError(f"hooks.{event} must be a JSON array")
+            value = command(provider)
+            if event == "PostModelRequest":
+                value += " failed"
+            if _managed_commands(groups, provider) == [value]:
+                continue
+            _prune_managed(groups, provider)
+            group: JsonObject = {"hooks": [{"type": "command", "command": value, "timeout": 30}]}
+            if event == "StopFailure":
+                group["matcher"] = "rate_limit|billing_error"
+            groups.append(group)
+            changed = True
+        return changed
+
+    return update
 
 
-def _prune_managed(stop: JsonList, provider: str) -> bool:
-    """Drop every ai-accounts-owned hook from `stop` in place."""
+def _prune_managed(groups: JsonList, provider: str) -> bool:
+    """Drop every ai-accounts-owned hook from `groups` in place."""
     kept: JsonList = []
     changed = False
-    for group in stop:
+    for group in groups:
         handlers = _handlers(group)
         if handlers is None:
             kept.append(group)
@@ -153,18 +169,8 @@ def _prune_managed(stop: JsonList, provider: str) -> bool:
             assert isinstance(group, dict)
             kept.append({**group, "hooks": remaining})
     if changed:
-        stop[:] = kept
+        groups[:] = kept
     return changed
-
-
-def _remove_grouped_stop(data: JsonObject, provider: str) -> bool:
-    hooks_value = data.get("hooks")
-    if not isinstance(hooks_value, dict):
-        return False
-    stop_value = hooks_value.get("Stop")
-    if not isinstance(stop_value, list):
-        return False
-    return _prune_managed(stop_value, provider)
 
 
 def _agy_value() -> JsonObject:
@@ -196,26 +202,12 @@ def _remove_agy_stop(data: JsonObject) -> bool:
     return True
 
 
-def _grouped_update(
-    provider: str, change: Callable[[JsonObject, str], bool]
-) -> Callable[[JsonObject], bool]:
-    def update(data: JsonObject) -> bool:
-        return change(data, provider)
-
-    return update
-
-
-def _grouped_stop_installed(data: JsonObject, provider: str) -> bool:
-    """Whether *provider* owns a Stop hook here — by module marker, not by the
-    exact command string. `command()` embeds `sys.executable`, which can read
-    differently between invocations of the very same interpreter (`uv tool
-    install` symlinks both `python` and `python3` to it); comparing the full
-    string made a correctly installed hook look missing depending on which
-    symlink launched the current process.
-    """
+def _grouped_installed(data: JsonObject, provider: str) -> Iterator[bool]:
+    """Check ownership by module marker: python and python3 may be symlinks."""
     hooks = data.get("hooks")
-    stop = hooks.get("Stop") if isinstance(hooks, dict) else None
-    return isinstance(stop, list) and bool(_managed_commands(stop, provider))
+    for event in _GROUPED_EVENTS[provider]:
+        groups = hooks.get(event) if isinstance(hooks, dict) else None
+        yield isinstance(groups, list) and bool(_managed_commands(groups, provider))
 
 
 def is_installed() -> bool:
@@ -226,10 +218,10 @@ def is_installed() -> bool:
             data = _load(paths[provider])
             if provider == "agy":
                 # Same ownership check as the grouped branch, for the same
-                # interpreter-path-instability reason (see _grouped_stop_installed).
+                # interpreter-path-instability reason (see _grouped_installed).
                 if not _owns_agy(data.get(MANAGED_HOOK)):
                     return False
-            elif not _grouped_stop_installed(data, provider):
+            elif not all(_grouped_installed(data, provider)):
                 return False
     except (OSError, ValueError):
         return False
@@ -237,7 +229,7 @@ def is_installed() -> bool:
 
 
 def any_installed() -> bool:
-    """Whether at least one ai-accounts Stop hook is present (read-only).
+    """Whether at least one ai-accounts hook is present (read-only).
 
     Post-upgrade repair re-installs hooks only when some exist: a user who
     never ran setup is not enrolled behind their back.
@@ -250,7 +242,7 @@ def any_installed() -> bool:
             continue
         if provider == "agy" and _owns_agy(data.get(MANAGED_HOOK)):
             return True
-        if provider != "agy" and _grouped_stop_installed(data, provider):
+        if provider != "agy" and any(_grouped_installed(data, provider)):
             return True
     return False
 
@@ -267,14 +259,10 @@ def _change(path: Path, update: Callable[[JsonObject], bool]) -> None:
 
 
 def install() -> None:
-    """Merge one Stop hook into each CLI with a usable quota API."""
+    """Merge lifecycle hooks into each CLI with a usable quota API."""
     paths = _paths()
     for provider in providers():
-        update = (
-            _install_agy_stop
-            if provider == "agy"
-            else _grouped_update(provider, _install_grouped_stop)
-        )
+        update = _install_agy_stop if provider == "agy" else _grouped_update(provider)
         _change(paths[provider], update)
 
 
@@ -282,17 +270,24 @@ def uninstall() -> None:
     """Remove only hooks owned by ai-accounts, leaving every user hook intact."""
     paths = _paths()
     for provider in providers():
-        update = (
-            _remove_agy_stop
-            if provider == "agy"
-            else _grouped_update(provider, _remove_grouped_stop)
-        )
+        update = _remove_agy_stop if provider == "agy" else _grouped_update(provider, remove=True)
         _change(paths[provider], update)
 
 
 def main(argv: list[str] | None = None) -> int:
     """Hook command: run one existing provider check and emit hook JSON."""
     args = sys.argv[1:] if argv is None else argv
+    # Quota failures can end a turn without Stop. Never probe on successful
+    # model requests: there can be many of them in one turn.
+    if args == ["run", "codex", "failed"]:
+        try:
+            event = json.load(sys.stdin)
+        except (OSError, ValueError):
+            event = None
+        if not isinstance(event, dict) or event.get("status") != "failed":
+            print("{}")
+            return 0
+        args = args[:2]
     if len(args) != 2 or args[0] != "run" or args[1] not in _MODULES:
         return 2
     from . import migrations

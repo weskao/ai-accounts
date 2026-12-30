@@ -108,6 +108,56 @@ class HookConfigTests(unittest.TestCase):
             agy_data[hooks.MANAGED_HOOK]["Stop"][0]["command"], hooks.command("agy")
         )
 
+    def test_codex_failure_hook_only_dispatches_failed_requests(self) -> None:
+        hooks.install()
+        hooks.install()
+        events = self.read(".codex/hooks.json")["hooks"]
+        self.assertIn("PostModelRequest", events)
+        [group] = events["PostModelRequest"]
+        [handler] = group["hooks"]
+        args = handler["command"].split(" -m ai_accounts.autoswitch_hooks ")[1].split()
+        for payload, expected in (
+            ('{"status":"failed","error":"Your workspace is out of credits."}', 1),
+            ('{"status":"completed"}', 0),
+            ('{"status":"cancelled"}', 0),
+            ("null", 0),
+            ("bad json", 0),
+        ):
+            with self.subTest(payload=payload), mock.patch.object(sys, "stdin", io.StringIO(payload)), \
+                    mock.patch.object(subprocess, "Popen") as spawn, redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(hooks.main(args), 0)
+                self.assertEqual(out.getvalue(), "{}\n")
+                self.assertEqual(spawn.call_count, expected)
+                if expected:
+                    self.assertEqual(spawn.call_args.args[0], [
+                        sys.executable, "-m", "ai_accounts.codex_accounts", "autoswitch",
+                    ])
+
+    def test_claude_failure_hook_matches_quota_errors(self) -> None:
+        hooks.install()
+        hooks.install()
+        events = self.read(".claude/settings.json")["hooks"]
+        self.assertIn("StopFailure", events)
+        [group] = events["StopFailure"]
+        self.assertEqual(set(group["matcher"].split("|")), {"rate_limit", "billing_error"})
+        self.assertEqual(group["hooks"][0]["command"], hooks.command("claude"))
+
+    def test_stop_only_installation_needs_repair_and_user_hooks_survive(self) -> None:
+        hooks.install()
+        codex = self.home / ".codex" / "hooks.json"
+        data = self.read(".codex/hooks.json")
+        user = {"hooks": [{"type": "command", "command": "keep"}]}
+        data["hooks"]["PostModelRequest"] = [user]
+        codex.write_text(json.dumps(data), encoding="utf-8")
+        self.assertTrue(hooks.any_installed())
+        self.assertFalse(hooks.is_installed())
+        hooks.install()
+        self.assertTrue(hooks.is_installed())
+        hooks.uninstall()
+        self.assertEqual(self.read(".codex/hooks.json")["hooks"]["PostModelRequest"], [user])
+        self.assertFalse(self.read(".claude/settings.json")["hooks"].get("StopFailure"))
+        self.assertFalse(hooks.any_installed())
+
     def test_uninstall_removes_only_ai_accounts_hooks(self) -> None:
         hooks.install()
         codex = self.home / ".codex" / "hooks.json"
