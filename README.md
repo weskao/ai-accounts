@@ -522,7 +522,7 @@ official `claude auth login` in each.
 | Command | Worth knowing |
 | --- | --- |
 | `claude-accounts` | `login-switch` runs `claude auth login`. Auto-switch checks quota after normal stops, rate-limit or billing failures, and on the timer |
-| `agy-accounts` | `list` is slow (one account at a time) — see [Fast Antigravity lists](#fast-antigravity-lists); `usage` checks only the active account; `api-schema` prints agy's reply fields for [change watching](#watching-agys-api-for-changes) |
+| `agy-accounts` | Auto-switch checks each cached window's reset time. `list` checks one account at a time (see [Fast Antigravity lists](#fast-antigravity-lists)). `usage` checks only the active account. `api-schema` prints agy's reply fields for [change watching](#watching-agys-api-for-changes) |
 | `grok-accounts` | `list` shows SuperGrok plan and weekly usage; auto-switch checks the live login's weekly window |
 | `vibe-accounts` | API-key profiles with no quota data; `refresh` is not needed for static keys; no auto-switch |
 | `copilot-accounts` | `list` shows the monthly AI-credit balance; `refresh` checks token validity; auto-switch checks the live login's monthly window |
@@ -1399,8 +1399,8 @@ that slot, which gives `agy-accounts autoswitch` two modes:
   goes to the account with the lowest verified usage. No opt-in needed: nothing
   here is a guess.
 - **Something running** — nothing is swapped. Candidates are ranked by the last
-  reading taken for each of them, which is what `antigravity/usage-cache.json`
-  is for; a reading holds until its window's reset time passes. A candidate
+  reading in `antigravity/usage-cache.json`. Each quota window resets
+  independently. A session reset leaves a full weekly window in effect. A candidate
   nothing at all is known about still needs the `agy_blind_switch` opt-in,
   which switches without any usage data for the target.
 

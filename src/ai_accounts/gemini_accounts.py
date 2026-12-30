@@ -1097,7 +1097,7 @@ def cmd_list(
                     # Keep autoswitch readings for aliases too, without another
                     # agy launch or writing their stale tokens into the keyring.
                     if usage is not empty_usage and usage.error is None:
-                        _cache_snapshot(name, usage)
+                        _cache_snapshot(name, usage, probed=claims)
                     if refreshed_text is not None:
                         saved = {**profile_auth, **json.loads(refreshed_text)}
                         if usage.email:
@@ -1544,7 +1544,9 @@ def cmd_login_switch(name: str) -> int:
     return agy_exit or 1
 
 
-def _worst_window(snapshot: gemini_usage.UsageSnapshot) -> UsageWindow | None:
+def _worst_window(
+    snapshot: gemini_usage.UsageSnapshot, *, after: float | None = None
+) -> UsageWindow | None:
     """The fullest of *snapshot*'s windows — None when none of them read.
 
     The account is throttled as soon as any one window runs out, so the
@@ -1560,9 +1562,9 @@ def _worst_window(snapshot: gemini_usage.UsageSnapshot) -> UsageWindow | None:
             snapshot.other_weekly,
             snapshot.other_session,
         )
-        if window is not None
+        if window is not None and (after is None or window.reset_time is None or window.reset_time > after)
     ]
-    return max(windows, key=lambda window: window.percentage) if windows else None
+    return max(windows, key=lambda window: window.percentage, default=None)
 
 
 def _live_used_pct(snapshot: gemini_usage.UsageSnapshot) -> int | None:
@@ -1591,32 +1593,13 @@ def _read_usage_cache() -> JsonDict:
     return cache if isinstance(cache, dict) else {}
 
 
-def _cache_usage(name: str, window: UsageWindow | None) -> None:
-    """Remember *name*'s fullest window. Best effort: never fails the caller.
-
-    A cache that cannot be written must not break the command that was really
-    asked for — the reading was a side effect of it, not its purpose.
-    """
-    if window is None:
-        return
-    cache = _read_usage_cache()
-    previous = cache.get(name)
-    cache[name] = {
-        **(previous if isinstance(previous, dict) else {}),
-        "used": window.percentage,
-        "reset_time": window.reset_time,
-        "at": int(time.time()),
-    }
-    try:
-        atomic_write_json(_usage_cache_file(), cache)
-    except OSError:
-        pass
-
-
-def _cache_snapshot(name: str, snapshot: gemini_usage.UsageSnapshot) -> None:
-    """Store a successful list result without putting credentials on disk."""
-    if snapshot.error is not None:
-        return
+def _cache_snapshot(
+    name: str, snapshot: gemini_usage.UsageSnapshot, *, probed: Claims | None = None
+) -> UsageWindow | None:
+    """Cache the probe and return its fullest window only if the profile still matches."""
+    window = _worst_window(snapshot)
+    if snapshot.error is not None or window is None:
+        return None
 
     def pack(window: UsageWindow | None) -> JsonDict | None:
         if window is None:
@@ -1627,13 +1610,15 @@ def _cache_snapshot(name: str, snapshot: gemini_usage.UsageSnapshot) -> None:
             "window_minutes": window.window_minutes,
         }
 
-    cache = _read_usage_cache()
-    window = _worst_window(snapshot)
     profile = _profile_file(name)
+    identity = _identity_key(_read_claims(profile)) if profile is not None else None
+    if probed is not None and _identity_key(probed) != identity:
+        return None
+    cache = _read_usage_cache()
     cache[name] = {
-        "identity": _identity_key(_read_claims(profile)) if profile is not None else None,
-        "used": None if window is None else window.percentage,
-        "reset_time": None if window is None else window.reset_time,
+        "identity": identity,
+        "used": window.percentage,
+        "reset_time": window.reset_time,
         "at": int(time.time()),
         "snapshot": {
             "gemini_weekly": pack(snapshot.gemini_weekly),
@@ -1649,6 +1634,7 @@ def _cache_snapshot(name: str, snapshot: gemini_usage.UsageSnapshot) -> None:
         atomic_write_json(_usage_cache_file(), cache)
     except OSError:
         pass
+    return window
 
 
 def _cached_snapshot(
@@ -1713,8 +1699,23 @@ def _cached_used_pct(name: str, cache: JsonDict) -> int | None:
     # ponytail: assumes this machine is the only one spending the quota — a
     # second machine using the account would make this read low until the next
     # real probe corrects it. Upgrade path: shorten the trusted age.
-    if isinstance(reset, int) and time.time() >= reset:
-        return 0
+    snapshot = _cached_snapshot(name, cache)
+    if "identity" in entry:
+        if snapshot is None:
+            return None
+    else:
+        # Legacy summaries only have a seconds-resolution timestamp.
+        profile = _profile_file(name)
+        at = entry.get("at")
+        if profile is not None and profile.is_file() and (
+            not isinstance(at, int) or int(profile.stat().st_mtime) > at
+        ):
+            return None
+    now = time.time()
+    if isinstance(reset, int) and now >= reset:
+        # Only the fullest window reset. Older summary-only entries have no others to check.
+        remaining = _worst_window(snapshot, after=now) if snapshot else None
+        return remaining.percentage if remaining else 0
     return used
 
 
@@ -1838,9 +1839,7 @@ def _probe_saved_profile(name: str, restore_text: str | None) -> UsageWindow | N
         snapshot = _validated_usage(gemini_usage.fetch_usage(timeout=8), claims)
     finally:
         _restore_cli_auth(restore_text)
-    window = None if snapshot.error else _worst_window(snapshot)
-    _cache_usage(name, window)
-    return window
+    return _cache_snapshot(name, snapshot, probed=claims)
 
 
 def _autoswitch_resume() -> bool:
@@ -1890,13 +1889,12 @@ def cmd_autoswitch() -> int:
 
     def probe(name: str) -> UsageWindow | None:
         if active is not None and name == active.stem:
-            snapshot = gemini_usage.fetch_usage(timeout=8)
+            claims = _read_claims(active)
+            snapshot = _validated_usage(gemini_usage.fetch_usage(timeout=8), claims)
             if snapshot.error:
                 probe_error.append(snapshot.error)
                 return None
-            window = _worst_window(snapshot)
-            _cache_usage(name, window)
-            return window
+            return _cache_snapshot(name, snapshot, probed=claims)
         if not _blind_candidate(name, active):
             return None
         if live_reader:
