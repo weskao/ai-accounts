@@ -758,11 +758,14 @@ class ProfileCommandTests(_HomeMixin):
                 self.quiet(ga.main, ["list"])
                 fetch.assert_called_once()
 
-    def test_summary_update_preserves_list_snapshot_and_failed_refresh_keeps_it(self):
+    def test_legacy_summary_takes_precedence_and_failed_refresh_keeps_list_snapshot(self):
         self.write_profile("work", _creds("test-id", "user@example.com"))
         snapshot = _usage("user@example.com")
         ga._cache_snapshot("work", snapshot)
-        ga._cache_usage("work", UsageWindow(80, 2_000_000_000, 300))
+        # Older autoswitch probes updated the summary without replacing the list snapshot.
+        cache = ga._read_usage_cache()
+        cache["work"].update(used=80, reset_time=2_000_000_000)
+        ga.atomic_write_json(ga._usage_cache_file(), cache)
         self.assertEqual(ga._cached_snapshot("work", ga._read_usage_cache()), snapshot)
         self.assertEqual(ga._cached_used_pct("work", ga._read_usage_cache()), 80)
         ga._cache_snapshot("work", _usage("user@example.com", error="unavailable"))
@@ -792,6 +795,7 @@ class ProfileCommandTests(_HomeMixin):
         ga._cache_snapshot("work", _usage("old@example.com"))
         self.write_profile("work", _creds("new-id", "new@example.com"))
         self.assertIsNone(ga._cached_snapshot("work", ga._read_usage_cache()))
+        self.assertIsNone(ga._cached_used_pct("work", ga._read_usage_cache()))
 
     def test_corrupt_or_legacy_cache_is_treated_as_missing(self):
         self.write_profile("work", _creds("test-id", "user@example.com"))
@@ -1468,7 +1472,7 @@ class LoginAndRefreshTests(_HomeMixin):
 
 
 def _quota(
-    used: int, *, error: str | None = None, email: str = "user@example.com"
+    used: int, *, error: str | None = None, email: str = "work@example.com"
 ) -> gu.UsageSnapshot:
     """Placeholder agy snapshot whose every live window sits at *used* percent.
 
@@ -1520,6 +1524,15 @@ class _AutoswitchMixin(_HomeMixin):
 
 
 class AgyAutoswitchProbeTests(_AutoswitchMixin):
+    def test_a_different_live_accounts_quota_cannot_trigger_a_switch(self) -> None:
+        self.write_config(enabled=True, agy_blind_switch=True)
+        self.given_active("work", "spare")
+        with mock.patch.object(ga, "_slot_readers_running", return_value=True), \
+                mock.patch.object(gu, "fetch_usage", return_value=_quota(100, email="other@example.com")):
+            self.quiet(ga.cmd_autoswitch)
+        self.assertEqual((self.home / "accounts" / ".current-profile").read_text(encoding="utf-8"), "work")
+        self.assertNotIn("work", ga._read_usage_cache())
+
     def test_a_live_reader_keeps_the_quota_check_to_the_active_account(self) -> None:
         # Given: an exhausted active account, two untouched alternatives, and
         # something else holding the credential slot
@@ -1600,6 +1613,20 @@ class AgyAutoswitchVerifiedSwitchTests(_AutoswitchMixin):
             return _quota(used_by_profile[name], email=f"{name}@example.com")
 
         return fetch, seen
+
+    def test_a_profile_replaced_during_a_probe_cannot_use_the_outgoing_quota(self) -> None:
+        self.given_accounts("work", "spare")
+
+        def fetch(timeout):
+            if self.live_token() == "rt-work":
+                return _quota(100, email="work@example.com")
+            self.write_profile("spare", _creds("new-id", "new@example.com"))
+            return _quota(0, email="spare@example.com")
+
+        with mock.patch.object(gu, "fetch_usage", side_effect=fetch):
+            self.quiet(ga.cmd_autoswitch)
+        self.assertEqual(self.live_token(), "rt-work")
+        self.assertIsNone(ga._cached_used_pct("spare", ga._read_usage_cache()))
 
     def test_the_least_used_measured_candidate_wins_not_the_first_by_name(self) -> None:
         # Given: an exhausted active account and three alternatives whose real
@@ -1728,6 +1755,38 @@ class AgyUsageCacheTests(_AutoswitchMixin):
         reader.start()
         self.addCleanup(reader.stop)
 
+    def test_reset_of_one_full_window_does_not_make_an_exhausted_spare_eligible(self) -> None:
+        self.write_config(enabled=True, switch_when_used_pct=100, agy_blind_switch=True)
+        self.given_active("work", "spare")
+        now = int(time.time())
+        full = gu.UsageSnapshot(
+            UsageWindow(100, now + 10, 10080), None,
+            UsageWindow(100, now + 3600, 10080), None,
+            "spare@example.com", "Free", now, None,
+        )
+        with mock.patch.object(ga.gemini_usage, "fetch_usage", return_value=full):
+            ga._probe_saved_profile("spare", ga._read_active_auth_text())
+
+        with mock.patch.object(time, "time", return_value=now + 20), \
+                mock.patch.object(ga.gemini_usage, "fetch_usage", return_value=_quota(100, email="work@example.com")):
+            self.assertEqual(self.quiet(ga.cmd_autoswitch), 0)
+        self.assertEqual((self.home / "accounts" / ".current-profile").read_text(encoding="utf-8"), "work")
+
+    def test_active_probe_keeps_weekly_usage_after_session_reset(self) -> None:
+        self.given_active("work")
+        now = int(time.time())
+        snapshot = gu.UsageSnapshot(
+            UsageWindow(82, now + 3600, 10080), UsageWindow(100, now + 10, 300),
+            None, None, "work@example.com", "Free", now, None,
+        )
+        with mock.patch.object(ga.gemini_usage, "fetch_usage", return_value=snapshot):
+            self.quiet(ga.cmd_autoswitch)
+        cache = ga._read_usage_cache()
+        with mock.patch.object(time, "time", return_value=now + 10):
+            self.assertEqual(ga._cached_used_pct("work", cache), 82)
+        with mock.patch.object(time, "time", return_value=now + 3600):
+            self.assertEqual(ga._cached_used_pct("work", cache), 0)
+
     def test_cached_usage_windows_reads_the_cache_without_activating_anything(
         self,
     ) -> None:
@@ -1750,6 +1809,12 @@ class AgyUsageCacheTests(_AutoswitchMixin):
         self.assertEqual(windows["spare"]["gemini_session"].window_minutes, 300)
         # The live profile was never probed, so it has nothing cached to report.
         self.assertNotIn("work", windows)
+
+    def test_legacy_summary_predating_a_profile_replacement_is_unknown(self) -> None:
+        self.given_active("work", "spare")
+        now = int(time.time())
+        cache = {"spare": {"used": 0, "reset_time": now + 3600, "at": now - 60}}
+        self.assertIsNone(ga._cached_used_pct("spare", cache))
 
     def test_a_reading_holds_until_its_window_resets(self) -> None:
         now = int(time.time())
