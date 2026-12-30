@@ -68,7 +68,7 @@ _SPACE_MARGIN = 1 << 20
 # and `migrate` itself (it runs the same work explicitly).
 _NO_FIRST_RUN = frozenset({"migrate", "doctor", "help", "-h", "--help", "version", "--version"})
 # Commands that manage integrations themselves: data migration only.
-_SELF_MANAGED = frozenset({"autoswitch", "install-timer", "uninstall-timer", "timer-status"})
+_SELF_MANAGED = frozenset({"install-timer", "uninstall-timer", "timer-status"})
 
 Op = dict[str, object]
 
@@ -826,7 +826,10 @@ def first_run(argv: list[str]) -> None:
         return
     try:
         background = bool(os.environ.get(BACKGROUND_ENV))
-        repair = not background and _interactive() and not (argv[:1] and argv[0] in _SELF_MANAGED)
+        manages_integrations = bool(argv) and (
+            argv[0] in _SELF_MANAGED or (argv[0] == "autoswitch" and len(argv) > 1)
+        )
+        repair = not background and not manages_integrations and _interactive()
         try:
             state = read_state()
         except _CorruptState:

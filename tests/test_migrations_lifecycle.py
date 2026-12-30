@@ -280,6 +280,41 @@ def test_external_install_migrates_and_repairs_once_on_first_command(home, integ
     assert integ.calls == ["hooks", "timer:None"]
 
 
+@pytest.mark.parametrize("args", [["config", "get", "enabled"], ["autoswitch"]])
+def test_first_command_after_upgrade_adds_failure_hooks(home, tty, monkeypatch, args):
+    monkeypatch.delenv(uc._CLAIMED_ENV, raising=False)
+    monkeypatch.setattr(uc, "start_check", lambda: None)
+    monkeypatch.setattr(uc, "maybe_hint", lambda: None)
+    monkeypatch.setattr(ai_accounts, "cmd_forward", lambda argv: 0)
+    monkeypatch.setattr(autoswitch_timer, "status", lambda job=None: "not installed")
+    mig.migrations_dir().mkdir(parents=True)
+    mig.state_path().write_text(json.dumps({
+        "schema_version": mig.CURRENT_SCHEMA,
+        "integrations": {"version": "0.36.1", "executable": sys.executable, "status": "ok"},
+    }), encoding="utf-8")
+    monkeypatch.setattr(u, "package_version", lambda: "0.36.2")
+
+    codex = home / ".codex" / "hooks.json"
+    claude = home / ".claude" / "settings.json"
+    user_hook = {"hooks": [{"type": "command", "command": "echo user hook"}]}
+    for provider, path in (("codex", codex), ("claude", claude)):
+        path.parent.mkdir()
+        stop = {"hooks": [{
+            "type": "command", "command": autoswitch_hooks.command(provider), "timeout": 30,
+        }]}
+        path.write_text(json.dumps({"hooks": {"Stop": [user_hook, stop]}}), encoding="utf-8")
+
+    assert ai_accounts.main(args) == 0
+    codex_hooks = json.loads(codex.read_text(encoding="utf-8"))["hooks"]
+    claude_hooks = json.loads(claude.read_text(encoding="utf-8"))["hooks"]
+    assert codex_hooks["Stop"][0] == claude_hooks["Stop"][0] == user_hook
+    [codex_failure] = codex_hooks["PostModelRequest"]
+    assert codex_failure["hooks"][0]["command"].endswith(" run codex failed")
+    [claude_failure] = claude_hooks["StopFailure"]
+    assert claude_failure["matcher"] == "rate_limit|billing_error"
+    assert state()["integrations"]["status"] == "ok"
+
+
 def test_current_state_is_a_fast_noop(home, integ, tty, monkeypatch, capsys):
     mig.first_run(["list"])
     capsys.readouterr()
@@ -363,10 +398,12 @@ def test_unknown_future_schema_leaves_everything_alone_on_first_run(home, integ,
     assert integ.calls == []
 
 
-@pytest.mark.parametrize("command", ["uninstall-timer", "install-timer", "autoswitch"])
-def test_integration_commands_get_data_migration_only(home, integ, tty, command):
+@pytest.mark.parametrize("args", [
+    ["uninstall-timer"], ["install-timer"], ["timer-status"], ["autoswitch", "setup"],
+])
+def test_integration_commands_get_data_migration_only(home, integ, tty, args):
     make_store(home, ".grok/accounts")
-    mig.first_run([command])
+    mig.first_run(args)
     assert (home / ".ai-accounts/grok/accounts").is_dir()
     assert integ.calls == []
 
