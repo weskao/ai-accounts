@@ -15,6 +15,17 @@
 - Scoped rules in `.claude/rules/` (loaded by path in Claude Code; other agents read the one
   matching the file): `account-tools.md`, `config-schema.md`, `migrations.md`.
 
+## Upgrade compatibility and release verification
+
+- Changes to settings, stored data, hooks, or background jobs must apply automatically through
+  the normal upgrade flow for existing users. Preserve custom settings and opt-outs. Use the
+  existing migration and integration repair paths, and document any user approval the host requires.
+- Before publishing, upgrade an isolated install of the latest published version to the release
+  candidate through the affected upgrade paths. Verify existing settings are preserved, required
+  changes take effect without rerunning setup, and the affected feature works after upgrade.
+- When a scheduler is affected, verify that its job invokes the upgraded runtime and completes
+  a tick on the applicable platform (`launchd`, systemd or cron, Windows Task Scheduler).
+
 ## Commands (uv)
 
 - Test `uv run pytest` · Lint `uv run ruff check .` · Build `uv build`
