@@ -114,10 +114,12 @@ outcomes: a migration or repair failure does **not** undo a successfully
 installed package, says so, and prints the recovery command `ai-accounts migrate`.
 
 After a successful `<provider>-accounts update` (or `ai-accounts update`, or the
-interactive *Update now*), the updater launches the **newly installed**
-`ai-accounts migrate`, which migrates local data and then repairs and verifies
-the hooks and OS timer — see "Upgrades and data migration" below. No separate
-manual step is required, also when you skip several releases.
+interactive *Update now*), `ai-accounts migrate` repairs and verifies existing
+hooks and the OS timer. On Windows, the command-line updater can return while
+the package installation is still running in the background. After it finishes,
+run an ordinary interactive command such as `ai-accounts config get enabled` to
+let the new version apply the settings. Existing integrations are carried across
+skipped releases. New or changed Codex hooks still need review in `/hooks`.
 
 ### Automatic updates
 
@@ -273,12 +275,15 @@ in any context, including the timer and vendor-CLI hooks. Hooks and timer are
 repaired automatically only from an interactive terminal, once per new
 version, and only by the installation that owns them: a `uv run` from a
 checkout never re-points your installed timer at its own virtualenv.
+For example, run `ai-accounts config get enabled` in your terminal after an
+external upgrade to apply the existing integrations before opening Codex.
 Background runs migrate data only, because re-registering the timer from
 inside its own tick would stop it. The same ownership rule applies to an
 explicit `ai-accounts migrate`: run from another installation (a checkout's
 `uv run`, a scratch virtualenv), it migrates data but leaves the hooks and
 timer alone and names their owner; that installation's `ai-accounts autoswitch
-setup` takes them over on purpose. Diagnostic commands (`migrate`, `doctor`,
+setup` takes them over on purpose. `timer-status` only reports timer status
+and does not repair integrations. Diagnostic commands (`migrate`, `doctor`,
 `--version`, `help`) skip the check. `AI_ACCOUNTS_NO_AUTO_MIGRATE=1` turns it off.
 
 **Repair never enables anything you did not set up.** Hooks are re-installed
