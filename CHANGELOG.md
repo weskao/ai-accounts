@@ -1,3 +1,14 @@
+## [0.36.2] - 2026-12-30
+
+### 🐛 Bug Fixes
+
+- **autoswitch:** Check quota after codex and claude failures
+- **agy:** Recheck remaining quota windows after reset
+- **autoswitch:** Repair integrations after upgrades
+
+### 📚 Documentation
+
+- **claude:** Require upgrade verification
 ## [0.36.1] - 2026-12-23
 
 ### 🐛 Bug Fixes
