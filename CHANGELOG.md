@@ -1,3 +1,12 @@
+## [0.36.3] - 2026-12-31
+
+### 🐛 Bug Fixes
+
+- **agy:** Use the official login command
+
+### 🧪 Testing
+
+- **agy:** Isolate login from the host keyring
 ## [0.36.2] - 2026-12-30
 
 ### 🐛 Bug Fixes
