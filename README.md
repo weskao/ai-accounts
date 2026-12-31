@@ -527,7 +527,7 @@ official `claude auth login` in each.
 | Command | Worth knowing |
 | --- | --- |
 | `claude-accounts` | `login-switch` runs `claude auth login`. Auto-switch checks quota after normal stops, rate-limit or billing failures, and on the timer |
-| `agy-accounts` | Auto-switch checks each cached window's reset time. `list` checks one account at a time (see [Fast Antigravity lists](#fast-antigravity-lists)). `usage` checks only the active account. `api-schema` prints agy's reply fields for [change watching](#watching-agys-api-for-changes) |
+| `agy-accounts` | `login-switch` uses `agy login` when available. Auto-switch checks each cached window's reset time. `list` checks one account at a time (see [Fast Antigravity lists](#fast-antigravity-lists)). `usage` checks only the active account. `api-schema` prints agy's reply fields for [change watching](#watching-agys-api-for-changes) |
 | `grok-accounts` | `list` shows SuperGrok plan and weekly usage; auto-switch checks the live login's weekly window |
 | `vibe-accounts` | API-key profiles with no quota data; `refresh` is not needed for static keys; no auto-switch |
 | `copilot-accounts` | `list` shows the monthly AI-credit balance; `refresh` checks token validity; auto-switch checks the live login's monthly window |
@@ -724,9 +724,10 @@ Other currencies print as `EUR 12.34`.
 Antigravity cannot report an email, it still saves the account under a stable
 `agy-<token-digest>` label; pass a name to choose your own label.
 
-`who` also answers to `current`. `login-switch <name>` runs a fresh provider
-login and saves the result as `<name>` — it is what the re-login report below
-tells you to run.
+`who` also answers to `current`. `login-switch <name>` runs `agy login` when
+available, or opens the sign-in flow in older versions of `agy`. It saves the
+new session as `<name>`. Close other Antigravity sessions before retrying if
+they restore the previous login.
 
 ### Grok plan and usage
 

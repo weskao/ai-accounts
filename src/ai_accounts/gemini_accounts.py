@@ -1495,6 +1495,15 @@ def cmd_login_switch(name: str) -> int:
         return 1
     if _profile_file(name) is None:
         return 1
+    try:
+        help_result = subprocess.run(
+            ["agy", "--help"], capture_output=True, encoding="utf-8", errors="replace", timeout=5
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        log_red("❌ Could not read agy help to start the login flow.")
+        return 1
+    standalone_login = bool(re.search(r"^\s*login[ \t]+", help_result.stdout + "\n" + help_result.stderr, re.M))
+    command = ["agy", "login"] if standalone_login else ["agy"]
     outgoing_text = _read_active_auth_text()
     outgoing_profile = _active_profile(outgoing_text)
     if outgoing_profile is not None:
@@ -1504,22 +1513,30 @@ def cmd_login_switch(name: str) -> int:
     print(
         f"{DIM}Launching the official agy login. Complete browser sign-in; the profile will save automatically.{RESET}"
     )
-    # A real login must yield a credential whose token differs from the outgoing
-    # one. Breaking on *any* keyring write instead captures the session a running
-    # Antigravity IDE restores the instant we delete it — silently re-saving the
-    # current account under the new name. Require a genuinely new token, bounded
-    # by a timeout so a restore-only keyring can't hang us.
+    # The IDE can restore the outgoing token. The old TUI may remain open after
+    # login, while the standalone command reports completion through its exit code.
     new_auth_text = None
     deadline = time.monotonic() + _LOGIN_TIMEOUT_SECONDS
-    login = subprocess.Popen(["agy"])
     try:
-        while login.poll() is None and time.monotonic() < deadline:
-            candidate = _read_active_auth_text()
-            if candidate is not None:
-                candidate_key = _token_key_from_auth(json.loads(candidate))
-                if candidate_key is not None and candidate_key != outgoing_key:
-                    new_auth_text = candidate
-                    break
+        login = subprocess.Popen(command)
+    except OSError:
+        _restore_cli_auth(outgoing_text)
+        log_red("❌ Could not launch agy for login.")
+        return 1
+    try:
+        while True:
+            agy_exit = login.poll()
+            if agy_exit not in (None, 0):
+                break
+            if not standalone_login or agy_exit == 0:
+                candidate = _read_active_auth_text()
+                if candidate is not None:
+                    candidate_key = _token_key_from_auth(json.loads(candidate))
+                    if candidate_key is not None and candidate_key != outgoing_key:
+                        new_auth_text = candidate
+                        break
+            if agy_exit is not None or time.monotonic() >= deadline:
+                break
             time.sleep(0.25)
     except KeyboardInterrupt:
         _terminate_login(login)
@@ -1527,19 +1544,14 @@ def cmd_login_switch(name: str) -> int:
         log_yellow("Login cancelled. Your previous agy session was restored.")
         return 130
 
+    _terminate_login(login)
     if new_auth_text is not None:
-        _terminate_login(login)
         return _save_profile_auth(name, new_auth_text)
 
-    agy_exit = login.poll()
-    _terminate_login(login)
     _restore_cli_auth(outgoing_text)
-    log_red("❌ Login did not complete — still on the current account.")
+    log_red("❌ Login did not produce a new Antigravity session.")
     log_yellow(
-        "   This agy build has no CLI login, and a running Antigravity IDE restores the old session on delete."
-    )
-    log_yellow(
-        f"   Quit the Antigravity app and retry, or sign in via the IDE and run: agy-accounts save {name}"
+        f"   Close other Antigravity sessions and retry, or sign in via the IDE and run: agy-accounts save {name}"
     )
     return agy_exit or 1
 

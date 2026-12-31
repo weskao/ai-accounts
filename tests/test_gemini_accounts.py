@@ -1361,6 +1361,62 @@ class ProfileSecretStoreTests(_HomeMixin):
 
 
 class LoginAndRefreshTests(_HomeMixin):
+    def test_login_switch_uses_the_official_login_and_reads_credentials_after_exit(self) -> None:
+        old = _creds("sub-old", "old@example.com", refresh_token="rt-old")
+        fresh = _creds("sub-new", "new@example.com", refresh_token="rt-new")
+        self.set_active(old)
+        process = mock.Mock()
+
+        def launch(argv):
+            if argv == ["agy", "login"]:
+                self.set_active(fresh)
+            else:
+                self.set_active(old)
+            process.poll.return_value = 0
+            return process
+
+        with (
+            mock.patch.object(ga, "go_keyring_available", return_value=(True, "")),
+            mock.patch.object(ga, "ensure_tool", return_value=True),
+            mock.patch.object(
+                ga.subprocess, "run", return_value=ga.subprocess.CompletedProcess(
+                    ["agy", "--help"], 0, "Available subcommands:\n  login  Sign in to your account\n", ""
+                )
+            ),
+            mock.patch.object(ga.subprocess, "Popen", side_effect=launch),
+            mock.patch.object(ga.gemini_usage, "fetch_usage", return_value=_usage(email="new@example.com")),
+        ):
+            self.assertEqual(self.quiet(ga.main, ["login-switch", "new"]), 0)
+
+        saved = ga._load_profile(self.home / "accounts" / "new.json")
+        self.assertIsNotNone(saved)
+        self.assertEqual(saved["refresh_token"], "rt-new")
+
+    def test_failed_official_login_does_not_save_credentials_written_before_exit(self) -> None:
+        old = _creds("sub-old", "old@example.com", refresh_token="rt-old")
+        fresh = _creds("sub-new", "new@example.com", refresh_token="rt-new")
+        self.set_active(old)
+        process = mock.Mock()
+        process.poll.side_effect = [None, 2, 2]
+
+        def launch(argv):
+            self.set_active(fresh)
+            return process
+
+        with mock.patch.object(ga, "ensure_tool", return_value=True), mock.patch.object(
+            ga.subprocess, "run", return_value=ga.subprocess.CompletedProcess(
+                ["agy", "--help"], 0, "  login  Sign in to your account\n", ""
+            )
+        ), mock.patch.object(
+            ga.subprocess, "Popen", side_effect=launch
+        ), mock.patch.object(
+            ga.gemini_usage, "fetch_usage", return_value=_usage(email="new@example.com")
+        ), mock.patch.object(ga.time, "sleep"):
+            self.assertEqual(self.quiet(ga.cmd_login_switch, "new"), 2)
+
+        self.assertFalse((self.home / "accounts" / "new.json").exists())
+        self.assertEqual(self.active["refresh_token"], "rt-old")
+
     def test_login_switch_saves_session_when_agy_writes_new_credentials(self) -> None:
         fresh = _creds("sub-new", "new@x.com", refresh_token="rt-new")
         process = mock.Mock(pid=123)
@@ -1375,7 +1431,7 @@ class LoginAndRefreshTests(_HomeMixin):
         ) as popen, mock.patch.object(
             ga.subprocess,
             "run",
-            side_effect=AssertionError("login-switch must not wait for agy to exit"),
+            return_value=ga.subprocess.CompletedProcess(["agy", "--help"], 0, "Usage of agy:\n", ""),
         ), mock.patch.object(
             ga.gemini_usage, "fetch_usage", return_value=_usage(email="new@x.com")
         ):
@@ -1394,6 +1450,10 @@ class LoginAndRefreshTests(_HomeMixin):
         process = mock.Mock(returncode=130)
         process.poll.return_value = 130
         with mock.patch.object(ga, "ensure_tool", return_value=True), mock.patch.object(
+            ga.subprocess, "run", return_value=ga.subprocess.CompletedProcess(
+                ["agy", "--help"], 0, "  login  Sign in to your account\n", ""
+            )
+        ), mock.patch.object(
             ga.subprocess, "Popen", return_value=process
         ):
             self.assertEqual(self.quiet(ga.cmd_login_switch, "new"), 130)
@@ -1416,6 +1476,10 @@ class LoginAndRefreshTests(_HomeMixin):
             return process
 
         with mock.patch.object(ga, "ensure_tool", return_value=True), mock.patch.object(
+            ga.subprocess, "run", return_value=ga.subprocess.CompletedProcess(
+                ["agy", "--help"], 0, "Usage of agy:\n", ""
+            )
+        ), mock.patch.object(
             ga.subprocess, "Popen", side_effect=launch
         ), mock.patch.object(ga.time, "sleep"), mock.patch.object(
             ga, "_LOGIN_TIMEOUT_SECONDS", 0.05
