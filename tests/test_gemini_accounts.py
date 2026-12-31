@@ -1375,14 +1375,16 @@ class LoginAndRefreshTests(_HomeMixin):
             process.poll.return_value = 0
             return process
 
-        with mock.patch.object(ga, "ensure_tool", return_value=True), mock.patch.object(
-            ga.subprocess, "run", return_value=ga.subprocess.CompletedProcess(
-                ["agy", "--help"], 0, "Available subcommands:\n  login  Sign in to your account\n", ""
-            )
-        ), mock.patch.object(
-            ga.subprocess, "Popen", side_effect=launch
-        ), mock.patch.object(
-            ga.gemini_usage, "fetch_usage", return_value=_usage(email="new@example.com")
+        with (
+            mock.patch.object(ga, "go_keyring_available", return_value=(True, "")),
+            mock.patch.object(ga, "ensure_tool", return_value=True),
+            mock.patch.object(
+                ga.subprocess, "run", return_value=ga.subprocess.CompletedProcess(
+                    ["agy", "--help"], 0, "Available subcommands:\n  login  Sign in to your account\n", ""
+                )
+            ),
+            mock.patch.object(ga.subprocess, "Popen", side_effect=launch),
+            mock.patch.object(ga.gemini_usage, "fetch_usage", return_value=_usage(email="new@example.com")),
         ):
             self.assertEqual(self.quiet(ga.main, ["login-switch", "new"]), 0)
 
